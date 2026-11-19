@@ -81,12 +81,58 @@ describe('parseReplayFile', () => {
     }
   });
 
-  it('reports a truncated gzip without throwing', () => {
+  it('reports a truncated single-member gzip without throwing', () => {
     const zipped = gzipSync(enc(`${line()}\n${line({ seed: 'def' })}\n`));
-    const out = parseReplayFile(zipped.slice(0, zipped.length - 12));
-    expect(out.records).toEqual([]);
-    expect(out.errors).toHaveLength(1);
-    expect(out.errors[0]).toMatch(/gzip/);
+    for (const cut of [12, 5, 1]) {
+      const out = parseReplayFile(zipped.slice(0, zipped.length - cut));
+      expect(out.errors.length).toBeGreaterThan(0);
+      expect(out.errors[0]).toMatch(/gzip/);
+    }
+  });
+
+  describe('gzip with one member per record', () => {
+    const members = (...seeds: string[]) => seeds.map((seed) => gzipSync(enc(line({ seed }) + '\n')));
+    const concat = (parts: Uint8Array[]) => {
+      const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+      let at = 0;
+      for (const p of parts) {
+        out.set(p, at);
+        at += p.length;
+      }
+      return out;
+    };
+
+    it('reads every member, not only the first', () => {
+      for (const seeds of [['a', 'b'], ['a', 'b', 'c']]) {
+        const out = parseReplayFile(concat(members(...seeds)));
+        expect(out.errors).toEqual([]);
+        expect(out.records.map((r) => r.seed)).toEqual(seeds);
+      }
+    });
+
+    it('still reads a single member and plain JSONL', () => {
+      expect(parseReplayFile(concat(members('a'))).records.map((r) => r.seed)).toEqual(['a']);
+      expect(parseReplayFile(enc(line({ seed: 'p' }) + '\n')).records.map((r) => r.seed)).toEqual(['p']);
+    });
+
+    it('keeps the earlier records and reports an error when the last member is cut off, wherever the cut falls', () => {
+      const [a, b, c] = members('a', 'b', 'c') as [Uint8Array, Uint8Array, Uint8Array];
+      // Inside the header, the compressed data, and the trailer of the last member.
+      for (const keep of [1, 5, 10, 14, c.length - 20, c.length - 8, c.length - 4, c.length - 1]) {
+        const out = parseReplayFile(concat([a, b, c.slice(0, keep)]));
+        expect(out.records.map((r) => r.seed).slice(0, 2), `keep ${keep}`).toEqual(['a', 'b']);
+        // A cut inside the trailer leaves the last record's data whole, so it may be kept; the error still shows.
+        expect(out.records.length, `keep ${keep}`).toBeLessThanOrEqual(keep >= c.length - 8 ? 3 : 2);
+        expect(out.errors, `keep ${keep}`).toHaveLength(1);
+        expect(out.errors[0]).toMatch(/gzip/);
+      }
+    });
+
+    it('treats a file that stops between members as complete', () => {
+      const [a, b] = members('a', 'b') as [Uint8Array, Uint8Array];
+      const out = parseReplayFile(concat([a, b]));
+      expect(out.errors).toEqual([]);
+    });
   });
 
   it('refuses a game that was capped or has no result', () => {
