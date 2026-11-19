@@ -65,6 +65,16 @@ describe('useComputerOpponent', () => {
     }
   });
 
+  it('reports the started bot as <id>@<version>, not a bot id', async () => {
+    render({ seat: null });
+    const first = session!.engine.currentDecision(session!.state)!.owner;
+    expect(computer!.botVersion).toBeNull();
+    render({ seat: { side: first, bot: 'random' }, speed: 'fast' });
+    await wait(300);
+    expect(computer!.botVersion).toBe(`random@${BOTS['random']!.version}`);
+    expect(computer!.botVersion).toMatch(/^random@\d/);
+  });
+
   it('does nothing without a seat or while paused', async () => {
     render({ seat: null, speed: 'fast' });
     await wait(5_000);
