@@ -96,7 +96,7 @@ describe('loadManifest: addresses and responses', () => {
   });
 
   it('does not follow redirects', async () => {
-    let redirect: RequestRedirect | undefined;
+    let redirect: RequestInit["redirect"];
     const spy: typeof fetch = async (_url, init) => {
       redirect = init?.redirect;
       return new Response(JSON.stringify(manifestWith([])));

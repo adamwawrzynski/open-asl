@@ -213,7 +213,7 @@ describe('remoteBot', () => {
   });
 
   it('never follows a redirect', async () => {
-    const seen: (RequestRedirect | undefined)[] = [];
+    const seen: RequestInit["redirect"][] = [];
     const fetchImpl: typeof fetch = async (_input, init) => {
       seen.push(init?.redirect);
       return new Response(JSON.stringify({ v: 1, id: 'h', name: 'H', version: '1', params: {}, paramsHash: 'x' }));
