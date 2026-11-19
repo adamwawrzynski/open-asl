@@ -24,8 +24,18 @@ function mulberry32(seed: number): () => number {
   };
 }
 
-/** Deterministic RNG in [0, 1) for one (seed, side, bot) triple: mulberry32 seeded from a hash of the triple. */
+/**
+ * A per-bot seed derived from the game seed: a hash of the (seed, side, bot) triple. Deterministic, and it does not
+ * reveal the game seed (the dice come from `seedRng(seed)`), so it is what a remote bot gets instead of the seed.
+ */
+export function derivedSeed(seed: string, side: SideId, botId: string): string {
+  return sha256Hex(`${seed}|${side}|${botId}`);
+}
+
+/**
+ * Deterministic RNG in [0, 1) for one (seed, side, bot) triple: mulberry32 seeded from `derivedSeed`. Create ONE
+ * per (game, side) and reuse it for every decision; a fresh one per decision repeats the same first values.
+ */
 export function rngFor(seed: string, side: SideId, botId: string): () => number {
-  const h = sha256Hex(`${seed}|${side}|${botId}`);
-  return mulberry32(parseInt(h.slice(0, 8), 16));
+  return mulberry32(parseInt(derivedSeed(seed, side, botId).slice(0, 8), 16));
 }

@@ -1,4 +1,5 @@
 import type { Action } from '@asl/engine';
+import { derivedSeed } from './util';
 import type { BotDescription, BotInit, BotRuntime, BotSession } from './types';
 
 /** Options for talking to a remote bot (see README: "Remote bots"). */
@@ -115,15 +116,17 @@ export async function remoteBot(base: string, opts: RemoteOptions = {}): Promise
     supports: (scenario) => !scenarios || scenarios.includes(scenario.id),
     start: async (init: BotInit): Promise<BotSession> => {
       const session = crypto.randomUUID();
+      // The bot never gets the game seed (the dice come from it): only a value derived per (game, side, bot).
+      const seed = derivedSeed(init.seed, init.side, `remote:${info.id}`);
       await call(
         base,
         '/start',
-        { method: 'POST', body: { session, scenarioId: init.scenario.id, side: init.side, seed: init.seed, ...(init.balance ? { balance: init.balance } : {}) } },
+        { method: 'POST', body: { session, scenarioId: init.scenario.id, side: init.side, seed, ...(init.balance ? { balance: init.balance } : {}) } },
         opts,
       );
       return {
         choose: async ({ view, legal, budgetMs, signal }): Promise<Action> => {
-          const answer = await call(base, '/choose', { method: 'POST', body: { session, view, legal, seed: init.seed, ...(budgetMs !== undefined ? { budgetMs } : {}) } }, opts, signal);
+          const answer = await call(base, '/choose', { method: 'POST', body: { session, view, legal, seed, ...(budgetMs !== undefined ? { budgetMs } : {}) } }, opts, signal);
           const index = isRecord(answer) ? answer['index'] : undefined;
           const picked = typeof index === 'number' && Number.isInteger(index) ? legal[index] : undefined;
           if (!picked) throw new Error(`${trimSlash(base)}/choose answered index ${String(index)}, outside the ${legal.length} legal actions`);

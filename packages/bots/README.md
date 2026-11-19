@@ -30,6 +30,11 @@ see); `legal` is computed from the real state, and the bot answers with an index
 
 `balance` is sent only when the game has balance options. Answer: `{}`.
 
+`seed` is **not** the game's dice seed: it is a per-bot value, `sha256Hex(gameSeed + '|' + side + '|' + botId)`
+(`derivedSeed` in `src/util.ts`, with `botId` = `remote:<id>`), so a bot cannot predict the dice. It is deterministic for
+the same game, side and bot, differs between sides and bots, and is the same in `/start` and every `/choose` of a
+session. Use it to seed the bot's own randomness.
+
 ### `POST {base}/choose`
 
 ```json
