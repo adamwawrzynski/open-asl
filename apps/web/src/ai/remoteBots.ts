@@ -84,10 +84,12 @@ export async function connectManifest(url: string): Promise<{ bots: BotRuntime[]
 /**
  * Registers the remote bots saved in this browser (single addresses and bot lists). An address that cannot be
  * reached is skipped with a console warning: whoever asks for that bot then finds it missing and shows an error.
+ * Resolves when every address has answered, failed or timed out (each request is limited to 30 s) or, when `until` is
+ * given, as soon as `until()` holds after an address finished: the rest keep connecting in the background.
  */
-export async function restoreRemoteBots(): Promise<void> {
+export function restoreRemoteBots(until?: () => boolean): Promise<void> {
   const { endpoints, manifests } = readStoredEndpoints();
-  await Promise.all([
+  const attempts: Promise<unknown>[] = [
     ...endpoints.map((url) =>
       connect(`e:${url}`, async () => {
         const bot = await remoteBot(url);
@@ -103,14 +105,27 @@ export async function restoreRemoteBots(): Promise<void> {
         return bots;
       }).catch((e: unknown) => console.warn(`Saved bot list ${url} is not available`, e)),
     ),
-  ]);
+  ];
+  return new Promise<void>((resolve) => {
+    let pending = attempts.length;
+    if (pending === 0) return resolve();
+    for (const attempt of attempts) {
+      void attempt.then(() => {
+        pending--;
+        if (pending === 0 || until?.()) resolve();
+      });
+    }
+  });
 }
 
-/** The bot to play with `id`, or null when it is a remote bot that is not registered (even after restoring the saved ones). */
+/**
+ * The bot to play with `id`, or null when it is a remote bot that is not registered (even after restoring the saved
+ * ones). Returns as soon as the bot is registered, without waiting for a slow or dead saved address.
+ */
 export async function findRemoteBot(id: string): Promise<BotRuntime | null> {
   const known = findBot(id);
   if (known) return known;
-  await restoreRemoteBots();
+  await restoreRemoteBots(() => findBot(id) !== undefined);
   return findBot(id) ?? null;
 }
 

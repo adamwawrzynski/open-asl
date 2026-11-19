@@ -20,7 +20,11 @@ async function decisions(scenario: string, limit: number, pick: (legal: Action[]
   const sc = scenarioById(scenario)!;
   const { engine, state: s0 } = newGame(sc, 's', { los: 'grid' });
   const sessions = new Map<SideId, Awaited<ReturnType<typeof randomBot.start>>>();
-  for (const s of sc.sides) sessions.set(s.side, await randomBot.start({ scenario: sc, side: s.side, engine, seed: 's' }));
+  const rands = new Map<SideId, () => number>();
+  for (const s of sc.sides) {
+    sessions.set(s.side, await randomBot.start({ scenario: sc, side: s.side, engine, seed: 's' }));
+    rands.set(s.side, rngFor('s', s.side, 'x'));
+  }
   const out: Found[] = [];
   let state = s0;
   for (let i = 0; i < limit && !state.result; i++) {
@@ -30,7 +34,7 @@ async function decisions(scenario: string, limit: number, pick: (legal: Action[]
       out.push({ engine, state, side, legal, env: engine.env(redactState(engine, state, side)) });
       if (stopAtFirst) return out;
     }
-    const a = await decide(engine, state, side, sessions.get(side)!, { rand: rngFor('s', side, 'x') });
+    const a = await decide(engine, state, side, sessions.get(side)!, { rand: rands.get(side)! });
     state = engine.submit(state, a!).state;
   }
   return out;

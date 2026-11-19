@@ -52,14 +52,16 @@ describe('decide', () => {
     const sides = sc.sides.map((s) => s.side);
     const bots = [randomBot, passBot];
     const sessions = new Map<SideId, BotSession>();
+    const rands = new Map<SideId, () => number>();
     for (const [i, side] of sides.entries()) {
       sessions.set(side, await bots[i]!.start({ scenario: sc, side, engine, seed: 's' }));
+      rands.set(side, rngFor('s', side, bots[i]!.id));
     }
     let state = s0;
     let steps = 0;
     while (!state.result && steps < 4000) {
       const side = engine.currentDecision(state)!.owner;
-      const a = await decide(engine, state, side, sessions.get(side)!, { rand: rngFor('s', side, 'x') });
+      const a = await decide(engine, state, side, sessions.get(side)!, { rand: rands.get(side)! });
       expect(a).not.toBeNull();
       state = engine.submit(state, a!).state;
       steps++;

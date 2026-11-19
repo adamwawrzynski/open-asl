@@ -25,6 +25,15 @@ describe('mergeParams', () => {
       maxActionsPerPhase: 150,
     });
   });
+
+  it('ignores an undefined or non-finite override instead of writing NaN over the default', () => {
+    const merged = mergeParams({ wFire: undefined, wCover: Number.NaN, wExposure: Infinity, endBelow: -Infinity, wCohesion: 0.5 });
+    expect(merged).toEqual({ ...DEFAULT_PARAMS, wCohesion: 0.5 });
+    expect(Object.values(merged).every(Number.isFinite)).toBe(true);
+    expect(mergeParams({ wFire: undefined })).toEqual(DEFAULT_PARAMS);
+    // A legitimate zero or negative number is kept.
+    expect(mergeParams({ wFire: 0, endBelow: -1 })).toMatchObject({ wFire: 0, endBelow: -1 });
+  });
 });
 
 describe('objectivesFor', () => {

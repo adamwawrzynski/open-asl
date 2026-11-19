@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { BOT_CHOICES, checkEndpointUrl, registeredBots, remoteBot, type BotRuntime } from '@asl/bots';
+import { BOT_CHOICES, REMOTE_PREFIX, checkEndpointUrl, registeredBots, remoteBot, type BotRuntime } from '@asl/bots';
 import { scenarioById } from '@asl/content';
 import { adoptRemoteBot, connectManifest, rememberEndpoint, restoreRemoteBots } from '../ai/remoteBots';
 
@@ -45,7 +45,7 @@ export function ModelPicker({ value, onChange, side, scenarioId }: { value: stri
 
   const scenario = scenarioId ? scenarioById(scenarioId) : undefined;
   const canPlay = (bot: BotRuntime) => !scenario || !side || bot.supports(scenario, side);
-  const remotes = registeredBots().filter((b) => b.id.startsWith('remote:'));
+  const remotes = registeredBots().filter((b) => b.id.startsWith(REMOTE_PREFIX));
   const known = new Set([...BOT_CHOICES.map((b) => b.id), ...remotes.map((b) => b.id)]);
 
   const test = async () => {
@@ -125,7 +125,7 @@ export function ModelPicker({ value, onChange, side, scenarioId }: { value: stri
           </optgroup>
         )}
       </select>
-      {value.startsWith('remote:') && !seen && (
+      {value.startsWith(REMOTE_PREFIX) && !seen && (
         <p className="deploy-note">
           {NOTICE} <button type="button" className="small" onClick={dismissNotice}>OK</button>
         </p>

@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { gzipSync, strToU8 } from 'fflate';
-import { newGame, scenarioById } from '@asl/content';
+import { applyBalance, newGame, scenarioById } from '@asl/content';
 import type { Action } from '@asl/engine';
 import { buildReplay } from '../src/match/replayTimeline';
-import { parseReplayFile, recordSeed, recordToMatchDoc, type ReplayRecord } from '../src/match/replayFile';
+import { noResultLabel, parseReplayFile, recordScenario, recordSeed, recordToMatchDoc, type ReplayRecord } from '../src/match/replayFile';
 
 const sc = scenarioById('sk-s7')!;
 
@@ -37,9 +37,11 @@ describe('parseReplayFile', () => {
       mirror: false,
       los: 'grid',
       rulesVersion: 'r1',
+      balance: [],
       botNames: { a: 'Random', b: 'Passive' },
       actions: [{ type: 'endPhase' }],
       result: { winner: 'a', reason: 'objective' },
+      capped: false,
     });
     expect(out.records[1]!.mirror).toBe(true);
   });
@@ -135,10 +137,35 @@ describe('parseReplayFile', () => {
     });
   });
 
-  it('refuses a game that was capped or has no result', () => {
-    const out = parseReplayFile(enc(`${line({ result: null })}\n${line({ capped: true })}\n${line()}\n`));
+  it('accepts a game that was capped or has no result, with a null result', () => {
+    const out = parseReplayFile(enc(`${line({ result: null })}\n${line({ capped: true, result: null })}\n${line({ capped: true, result: undefined })}\n${line()}\n`));
+    expect(out.errors).toEqual([]);
+    expect(out.records.map((r) => [r.result === null, r.capped])).toEqual([[true, false], [true, true], [true, true], [false, false]]);
+    expect(noResultLabel(out.records[0]!)).toBe('no result');
+    expect(noResultLabel(out.records[1]!)).toBe('capped · no result');
+    expect(noResultLabel(out.records[3]!)).toBeNull();
+  });
+
+  it('still reports a malformed result, and a truncated capped record', () => {
+    const cut = line({ capped: true, result: null }).slice(0, 60);
+    const out = parseReplayFile(enc(`${line({ result: 'won' })}\n${line()}\n${cut}`));
     expect(out.records).toHaveLength(1);
     expect(out.errors).toHaveLength(2);
+    expect(out.errors[0]).toContain('malformed result');
+    expect(out.errors[1]).toContain('cut off');
+  });
+
+  it('reads the balance option ids, defaulting to none', () => {
+    const out = parseReplayFile(enc(`${line({ balance: ['am', 'ge'] })}\n${line()}\n${line({ balance: null })}\n`));
+    expect(out.errors).toEqual([]);
+    expect(out.records.map((r) => r.balance)).toEqual([['am', 'ge'], [], []]);
+  });
+
+  it('reports a balance that is not a list of strings', () => {
+    const out = parseReplayFile(enc(`${line({ balance: 'am' })}\n${line({ balance: [1] })}\n${line({ balance: {} })}\n${line()}\n`));
+    expect(out.records).toHaveLength(1);
+    expect(out.errors).toHaveLength(3);
+    for (const e of out.errors) expect(e).toContain('balance');
   });
 
   it('reports a bad line but still reads the lines after it', () => {
@@ -155,9 +182,11 @@ describe('recordToMatchDoc', () => {
     mirror: false,
     los: 'grid',
     rulesVersion: 'r1',
+    balance: [],
     botNames: { a: 'Random', b: 'Passive' },
     actions: [],
     result: { winner: 'a', reason: 'objective' },
+    capped: false,
   };
 
   it('gives a mirrored game the mirror seed suffix', () => {
@@ -176,6 +205,15 @@ describe('recordToMatchDoc', () => {
     expect(doc.seats.a?.displayName).toBe('Random');
     expect(doc.seats.b?.displayName).toBe('Passive');
     expect(doc.actionCount).toBe(0);
+  });
+
+  it('carries the balance on the match document', () => {
+    expect(recordToMatchDoc(rec).balance).toEqual([]);
+    expect(recordToMatchDoc({ ...rec, balance: ['am'] }).balance).toEqual(['am']);
+  });
+
+  it('gives a game without a result a null result', () => {
+    expect(recordToMatchDoc({ ...rec, result: null, capped: true }).result).toBeNull();
   });
 
   it('keeps a drawn game as a result with no winner', () => {
@@ -198,11 +236,55 @@ describe('a recorded game replays through the engine', () => {
       actions.push(a);
       state = engine.submit(state, a).state;
     }
-    const rec: ReplayRecord = { scenarioId: sc.id, seed, mirror, los: 'pixel', rulesVersion: 'x', botNames: {}, actions, result: { winner: null, reason: 'test' } };
+    const rec: ReplayRecord = { scenarioId: sc.id, seed, mirror, los: 'pixel', rulesVersion: 'x', balance: [], botNames: {}, actions, result: { winner: null, reason: 'test' }, capped: false };
     const parsed = parseReplayFile(enc(JSON.stringify({ v: 1, ...rec, bots: {} }) + '\n')).records[0]!;
     const replay = buildReplay(sc, recordSeed(parsed), parsed.actions);
     expect(replay.error).toBeNull();
     expect(replay.frames).toHaveLength(actions.length + 1);
     expect(actions.length).toBe(40);
+  });
+});
+
+describe('a recorded game with balance options replays under them', () => {
+  /** The first 40 legal actions (always the first one) of a game on `scenario`. */
+  function record(scenario: typeof sc, seed: string): Action[] {
+    const { engine, state: s0 } = newGame(scenario, seed, { los: 'grid' });
+    let state = s0;
+    const actions: Action[] = [];
+    while (actions.length < 40 && !state.result) {
+      const a = engine.legalActions(state, engine.currentDecision(state)!.owner)[0]!;
+      actions.push(a);
+      state = engine.submit(state, a).state;
+    }
+    return actions;
+  }
+
+  it('applies the recorded balance to the scenario before replaying', () => {
+    const balanced = applyBalance(sc, ['am']);
+    const actions = record(balanced, 'bal-test');
+    expect(actions).toHaveLength(40);
+    const parsed = parseReplayFile(enc(JSON.stringify({ v: 1, scenarioId: sc.id, seed: 'bal-test', mirror: false, los: 'grid', rulesVersion: 'x', balance: ['am'], bots: {}, actions, result: null, capped: true }) + '\n'));
+    expect(parsed.errors).toEqual([]);
+    const rec = parsed.records[0]!;
+    expect(rec.balance).toEqual(['am']);
+
+    const found = recordScenario(rec);
+    expect(found.scenario).toEqual(balanced);
+    expect(found.scenario).not.toEqual(sc);
+    const replay = buildReplay(found.scenario!, recordSeed(rec), rec.actions, { los: rec.los });
+    expect(replay.error).toBeNull();
+    expect(replay.frames).toHaveLength(41);
+    // Without the balance the same recording does not replay (the game differs from its first decision on).
+    expect(buildReplay(sc, recordSeed(rec), rec.actions, { los: rec.los }).error).not.toBeNull();
+  });
+
+  it('applies no balance when the file has none', () => {
+    const rec: ReplayRecord = { scenarioId: sc.id, seed: 's', mirror: false, los: 'grid', rulesVersion: 'x', balance: [], botNames: {}, actions: [], result: null, capped: true };
+    expect(recordScenario(rec).scenario).toEqual(applyBalance(sc, []));
+  });
+
+  it('explains an unknown scenario instead of throwing', () => {
+    const rec: ReplayRecord = { scenarioId: 'nope', seed: 's', mirror: false, los: 'grid', rulesVersion: 'x', balance: [], botNames: {}, actions: [], result: null, capped: false };
+    expect(recordScenario(rec)).toMatchObject({ scenario: null, problem: expect.stringContaining('nope') });
   });
 });

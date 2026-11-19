@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { newGame, scenarioById } from '@asl/content';
 import { redactState } from '@asl/rules';
 import type { SideId } from '@asl/engine';
-import { checkEndpointUrl, decide, remoteBot, rngFor } from '../src';
+import { REMOTE_PREFIX, checkEndpointUrl, decide, derivedSeed, isRecord, remoteBot, rngFor } from '../src';
 import { fakeBot, type FakeBot } from './fakeServer';
 
 const servers: FakeBot[] = [];
@@ -35,12 +35,16 @@ describe('remoteBot', () => {
     const { engine, state: s0 } = newGame(sc, 's', { los: 'grid' });
     const sides = sc.sides.map((s) => s.side);
     const sessions = new Map<SideId, Awaited<ReturnType<typeof bot.start>>>();
-    for (const side of sides) sessions.set(side, await bot.start({ scenario: sc, side, engine, seed: 's' }));
+    const rands = new Map<SideId, () => number>();
+    for (const side of sides) {
+      sessions.set(side, await bot.start({ scenario: sc, side, engine, seed: 's' }));
+      rands.set(side, rngFor('s', side, 'x'));
+    }
     let state = s0;
     let played = 0;
     while (!state.result && played < 40) {
       const side = engine.currentDecision(state)!.owner;
-      const a = await decide(engine, state, side, sessions.get(side)!, { rand: rngFor('s', side, 'x') });
+      const a = await decide(engine, state, side, sessions.get(side)!, { rand: rands.get(side)! });
       expect(a).not.toBeNull();
       expect(engine.validate(state, a!)).toBeNull();
       state = engine.submit(state, a!).state;
@@ -49,7 +53,7 @@ describe('remoteBot', () => {
     expect(played).toBe(40);
     const starts = srv.seen.filter((s) => s.path === '/start');
     expect(starts).toHaveLength(2);
-    expect(starts[0]!.body).toMatchObject({ scenarioId: 'sk-s7', side: sides[0], seed: 's' });
+    expect(starts[0]!.body).toMatchObject({ scenarioId: 'sk-s7', side: sides[0], seed: derivedSeed('s', sides[0]!, 'remote:fake') });
     expect(starts[0]!.body['balance']).toBeUndefined();
     expect(starts[0]!.body['session']).not.toBe(starts[1]!.body['session']);
     for (const s of sessions.values()) s.dispose();
@@ -75,8 +79,44 @@ describe('remoteBot', () => {
     expect(sent['view']).toEqual(expected);
     // The redaction really removed something, so the comparison above is not vacuous.
     expect(JSON.stringify(sent['view'])).not.toBe(JSON.stringify(state));
-    expect(sent['seed']).toBe('s');
+    expect(sent['seed']).toBe(derivedSeed('s', side, 'remote:fake'));
     session.dispose();
+  });
+
+  describe('seed', () => {
+    const SECRET = 'SECRET-GAME-SEED-4711';
+
+    it('never sends the raw game seed, in /start or /choose, only a derived one used consistently', async () => {
+      const srv = await serve();
+      const { engine, state } = newGame(sc, SECRET, { los: 'grid' });
+      const side = engine.currentDecision(state)!.owner;
+      const session = await (await remoteBot(srv.base)).start({ scenario: sc, side, engine, seed: SECRET });
+      await decide(engine, state, side, session);
+      await decide(engine, state, side, session);
+      session.dispose();
+      await expect.poll(() => srv.seen.some((s) => s.path === '/end')).toBe(true);
+      expect(srv.seen.length).toBeGreaterThanOrEqual(4);
+      for (const s of srv.seen) expect(JSON.stringify(s.body)).not.toContain(SECRET);
+      const seeds = srv.seen.filter((s) => s.path === '/start' || s.path === '/choose').map((s) => s.body['seed']);
+      expect(seeds).toHaveLength(3);
+      expect(new Set(seeds).size).toBe(1);
+      expect(seeds[0]).toBe(derivedSeed(SECRET, side, 'remote:fake'));
+    });
+
+    it('is deterministic for the same game/side/bot and differs by side or bot', async () => {
+      const seedOf = async (id: string, side: SideId, seed: string) => {
+        const srv = await serve(id);
+        const { engine } = newGame(sc, seed, { los: 'grid' });
+        await (await remoteBot(srv.base)).start({ scenario: sc, side, engine, seed });
+        return srv.seen.find((s) => s.path === '/start')!.body['seed'];
+      };
+      const [a, b] = sc.sides.map((x) => x.side) as [SideId, SideId];
+      const base = await seedOf('one', a, SECRET);
+      expect(await seedOf('one', a, SECRET)).toBe(base);
+      expect(await seedOf('one', b, SECRET)).not.toBe(base);
+      expect(await seedOf('two', a, SECRET)).not.toBe(base);
+      expect(await seedOf('one', a, 'other-seed')).not.toBe(base);
+    });
   });
 
   async function oneChoice(srv: FakeBot, opts?: Parameters<typeof remoteBot>[1], signal = new AbortController().signal) {
@@ -159,5 +199,40 @@ describe('remoteBot', () => {
     expect(checkEndpointUrl('https://bot.example')).toBeNull();
     expect(checkEndpointUrl('ftp://x')).not.toBeNull();
     expect(checkEndpointUrl('nonsense')).not.toBeNull();
+  });
+
+  it('refuses credentials, a query string and a fragment in an address, without echoing the password', async () => {
+    for (const bad of ['https://user:hunter2@bot.example/api', 'https://bot.example/api?key=abc', 'https://bot.example/api#frag', 'http://localhost:1/x?y=1']) {
+      const refused = checkEndpointUrl(bad);
+      expect(refused, bad).not.toBeNull();
+      expect(refused).not.toContain('hunter2');
+      expect(refused).toContain(bad.includes('hunter2') ? 'bot.example' : bad.replace(/[?#].*$/, ''));
+      await expect(remoteBot(bad)).rejects.toThrow(/./);
+    }
+    expect(checkEndpointUrl('https://bot.example/api/v1/')).toBeNull();
+  });
+
+  it('never follows a redirect', async () => {
+    const seen: RequestInit["redirect"][] = [];
+    const fetchImpl: typeof fetch = async (_input, init) => {
+      seen.push(init?.redirect);
+      return new Response(JSON.stringify({ v: 1, id: 'h', name: 'H', version: '1', params: {}, paramsHash: 'x' }));
+    };
+    await remoteBot('https://bot.example/api', { fetchImpl });
+    expect(seen).toEqual(['error']);
+  });
+
+  it('rejects an answer larger than 256 KB, by its length header or by its body, naming the address', async () => {
+    const huge = JSON.stringify({ v: 1, id: 'h', name: 'H', version: '1', params: { pad: 'x'.repeat(300_000) }, paramsHash: 'x' });
+    await expect(remoteBot('https://bot.example/api', { fetchImpl: async () => new Response(huge) })).rejects.toThrow(/bot\.example.*too large/);
+    const lying: typeof fetch = async () => new Response('{}', { headers: { 'content-length': '999999' } });
+    await expect(remoteBot('https://bot.example/api', { fetchImpl: lying })).rejects.toThrow(/too large/);
+  });
+
+  it('exports the remote: prefix and a record check', () => {
+    expect(REMOTE_PREFIX).toBe('remote:');
+    expect(isRecord({})).toBe(true);
+    expect(isRecord([])).toBe(false);
+    expect(isRecord(null)).toBe(false);
   });
 });

@@ -36,10 +36,11 @@ function readStep(): number {
  * A finished (or open legacy) match played back step by step. One GameScreen stays mounted throughout, so the watcher's
  * zoom, scroll, rotation and panels survive every step. Stepping forward plays the step as it was played (dice, effects,
  * phase wheel); any other move (a scrub, a step back, a turn skipped) is a jump and shows its position at once.
- * `los` is the line-of-sight mode the game was recorded under (left out: the app's default). `onQuit` replaces the default
+ * `los` is the line-of-sight mode the game was recorded under (left out: the app's default). `outcome` is shown where the
+ * result would be when the match has none (a capped bot game); left out, a match without a result is a live recording. `onQuit` replaces the default
  * "back in history" when the board is only one view of a page.
  */
-export function ReplayBoard({ matchId, match, scenario, actions, los, onQuit }: { matchId: string; match: MatchDoc; scenario: ScenarioDef; actions: Action[]; los?: 'grid' | 'pixel'; onQuit?: () => void }) {
+export function ReplayBoard({ matchId, match, scenario, actions, los, outcome: outcomeLabel, onQuit }: { matchId: string; match: MatchDoc; scenario: ScenarioDef; actions: Action[]; los?: 'grid' | 'pixel'; outcome?: string; onQuit?: () => void }) {
   const navigate = useNavigate();
   // A finished match has its seed on the document (written back when it ended); the empty string never reaches a live one.
   const seed = match.seed ?? '';
@@ -158,7 +159,7 @@ export function ReplayBoard({ matchId, match, scenario, actions, los, onQuit }: 
   const state = frame.state;
   const env = useMemo(() => replay.engine.env(state), [replay.engine, state]);
   const where = state.phase === 'setup' ? 'Setup' : `Turn ${state.turn} · ${sideNameOf(env, state.attacker)} ${PHASE_NAME[state.phase] ?? state.phase}`;
-  const outcome = match.result ? (match.result.winner ? `${sideNameOf(env, match.result.winner)} victory · ${match.result.reason}` : `Draw · ${match.result.reason}`) : 'Live recording';
+  const outcome = match.result ? (match.result.winner ? `${sideNameOf(env, match.result.winner)} victory · ${match.result.reason}` : `Draw · ${match.result.reason}`) : (outcomeLabel ?? 'Live recording');
 
   return (
     <>

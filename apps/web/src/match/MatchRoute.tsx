@@ -20,7 +20,7 @@ import type { AarCue } from '../fx/Overlays';
 import { useUndoRequest } from './useUndoRequest';
 import { useDevFixture } from './useDevFixture';
 import { type HotseatLock, usePersistedGame } from './usePersistedGame';
-import { BOT_VERSION, type ComputerSpeed, useComputerOpponent } from '../ai';
+import { type ComputerSpeed, useComputerOpponent } from '../ai';
 import { readComputerBot } from '../ai/remoteBots';
 import type { Session } from '../game/session';
 import { ChatDock } from '../chat/ChatDock';
@@ -183,8 +183,10 @@ function ComputerMatch({ matchId, match, scenario, actions, onReload }: { matchI
   const ai = useMemo(() => (created && botPref ? { ...created, bot: botPref } : created), [created, botPref]);
   // The computer's moves are recorded with the bot's version and how long it thought.
   const thinkMs = useRef(0);
+  // `<id>@<version>` of the started bot, set from the opponent hook below; until it has started, the bot id asked for.
+  const botVersion = useRef('');
   const { session: played, writeError, scored, lock } = usePersistedGame(matchId, match, scenario, actions, {
-    meta: (a) => (a.side === ai?.side ? { bot: { version: botPref ?? BOT_VERSION, ms: Math.round(thinkMs.current) } } : undefined),
+    meta: (a) => (a.side === ai?.side ? { bot: { version: botVersion.current || (ai?.bot ?? ''), ms: Math.round(thinkMs.current) } } : undefined),
   });
   const mySide = Object.keys(match.seats).find((s) => s !== ai?.side) ?? null;
   const [revealing, setRevealing] = useState(false);
@@ -204,6 +206,7 @@ function ComputerMatch({ matchId, match, scenario, actions, onReload }: { matchI
     }
   };
   const computer = useComputerOpponent(played, match.scenarioId, match.balance, match.status === 'active' && !lock ? ai : null, { paused: revealing, speed, onMove: (ms) => (thinkMs.current = ms) });
+  botVersion.current = computer.botVersion ?? '';
   const session: Session = { ...played, mySide: match.status === 'active' ? mySide : null, undo: () => {}, canUndo: false, pings: computer.pings };
   if (session.replayError) return <OutdatedGate matchId={matchId} text={`${session.replayError} ${OLD_RULES}`} canEnd={match.status === 'active'} />;
   const sideName = (s: string | undefined) => (s ? (scenario.sides.find((x) => x.side === s)?.name ?? s) : '');

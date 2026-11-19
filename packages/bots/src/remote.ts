@@ -1,4 +1,5 @@
 import type { Action } from '@asl/engine';
+import { BodyTooLargeError, REMOTE_PREFIX, derivedSeed, displayAddress, isRecord, readTextLimited } from './util';
 import type { BotDescription, BotInit, BotRuntime, BotSession } from './types';
 
 /** Options for talking to a remote bot (see README: "Remote bots"). */
@@ -23,28 +24,40 @@ export interface RemoteDescribe {
 
 export const DEFAULT_REMOTE_TIMEOUT_MS = 30_000;
 
+/** The most a bot's answer may weigh (`/describe`, `/start`, `/choose`, `/end`). */
+export const MAX_REMOTE_BODY_BYTES = 256 * 1024;
+
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
-/** Null when `url` is an endpoint a bot may be reached at, else why not. `http:` is for localhost only. */
+/** Whether `url` points at this machine (what an `http:` address may do, and what a remote bot list may not list). */
+export function isLocalUrl(url: URL): boolean {
+  return LOCAL_HOSTS.has(url.hostname);
+}
+
+/**
+ * Null when `url` is an endpoint a bot may be reached at, else why not. `http:` is for localhost only; credentials,
+ * a query string and a fragment are refused (a key belongs in the `headers` option). The reason names the address
+ * without any password.
+ */
 export function checkEndpointUrl(url: string): string | null {
+  const shown = displayAddress(url);
   let parsed: URL;
   try {
     parsed = new URL(url);
   } catch {
-    return `"${url}" is not a valid URL`;
+    return `"${shown}" is not a valid URL`;
   }
-  if (parsed.protocol === 'https:') return null;
-  if (parsed.protocol === 'http:') {
-    return LOCAL_HOSTS.has(parsed.hostname)
-      ? null
-      : `"${url}" uses plain http: browsers block it as mixed content, so only https: addresses (or http://localhost) work`;
+  const bare = `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return `"${shown}" must be an https: address (http: only for localhost)`;
+  if (parsed.protocol === 'http:' && !isLocalUrl(parsed)) {
+    return `"${shown}" uses plain http: browsers block it as mixed content, so only https: addresses (or http://localhost) work`;
   }
-  return `"${url}" must be an https: address (http: only for localhost)`;
+  if (parsed.username || parsed.password) return `"${bare}" must not contain a user name or password`;
+  if (parsed.search || parsed.hash) return `"${bare}" must not have a query string or a fragment`;
+  return null;
 }
 
 const trimSlash = (s: string): string => s.replace(/\/+$/, '');
-
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 /** One HTTP exchange with a bot; every failure is an `Error` naming the address. */
 async function call(base: string, path: string, init: { method: 'GET' | 'POST'; body?: unknown }, opts: RemoteOptions, signal?: AbortSignal): Promise<unknown> {
@@ -60,6 +73,7 @@ async function call(base: string, path: string, init: { method: 'GET' | 'POST'; 
       headers: { ...(init.body !== undefined ? { 'content-type': 'application/json' } : {}), ...opts.headers },
       body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
       signal: combined,
+      redirect: 'error',
     });
   } catch (e) {
     if (signal?.aborted) throw new Error(`Request to ${url} was aborted`);
@@ -67,11 +81,18 @@ async function call(base: string, path: string, init: { method: 'GET' | 'POST'; 
     throw new Error(`Could not reach ${url}: ${e instanceof Error ? e.message : String(e)}`);
   }
   if (!res.ok) throw new Error(`${url} answered HTTP ${res.status}`);
+  let text: string;
   try {
-    return await res.json();
-  } catch {
+    text = await readTextLimited(res, MAX_REMOTE_BODY_BYTES);
+  } catch (e) {
     if (signal?.aborted) throw new Error(`Request to ${url} was aborted`);
     if (timeout.aborted) throw new Error(`Request to ${url} timed out after ${timeoutMs} ms`);
+    if (e instanceof BodyTooLargeError) throw new Error(`${url} answered a body that is too large (${e.message})`);
+    throw new Error(`${url} did not answer with JSON`);
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
     throw new Error(`${url} did not answer with JSON`);
   }
 }
@@ -108,22 +129,24 @@ export async function remoteBot(base: string, opts: RemoteOptions = {}): Promise
   const description: BotDescription = { params: info.params, paramsHash: info.paramsHash };
   const scenarios = info.supports?.scenarios;
   return {
-    id: `remote:${info.id}`,
+    id: `${REMOTE_PREFIX}${info.id}`,
     name: info.name,
     version: info.version,
     describe: () => description,
     supports: (scenario) => !scenarios || scenarios.includes(scenario.id),
     start: async (init: BotInit): Promise<BotSession> => {
       const session = crypto.randomUUID();
+      // The bot never gets the game seed (the dice come from it): only a value derived per (game, side, bot).
+      const seed = derivedSeed(init.seed, init.side, `${REMOTE_PREFIX}${info.id}`);
       await call(
         base,
         '/start',
-        { method: 'POST', body: { session, scenarioId: init.scenario.id, side: init.side, seed: init.seed, ...(init.balance ? { balance: init.balance } : {}) } },
+        { method: 'POST', body: { session, scenarioId: init.scenario.id, side: init.side, seed, ...(init.balance ? { balance: init.balance } : {}) } },
         opts,
       );
       return {
         choose: async ({ view, legal, budgetMs, signal }): Promise<Action> => {
-          const answer = await call(base, '/choose', { method: 'POST', body: { session, view, legal, seed: init.seed, ...(budgetMs !== undefined ? { budgetMs } : {}) } }, opts, signal);
+          const answer = await call(base, '/choose', { method: 'POST', body: { session, view, legal, seed, ...(budgetMs !== undefined ? { budgetMs } : {}) } }, opts, signal);
           const index = isRecord(answer) ? answer['index'] : undefined;
           const picked = typeof index === 'number' && Number.isInteger(index) ? legal[index] : undefined;
           if (!picked) throw new Error(`${trimSlash(base)}/choose answered index ${String(index)}, outside the ${legal.length} legal actions`);

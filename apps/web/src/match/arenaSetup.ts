@@ -1,6 +1,6 @@
 import { PLAYABLE_SCENARIOS, scenarioById } from '@asl/content';
 import { scenarioRuleset, type ScenarioDef } from '@asl/rules';
-import { findBot } from '@asl/bots';
+import { REMOTE_PREFIX, findBot } from '@asl/bots';
 
 /** The Starter Kit scenarios the bots can play (a bot plays only the Starter Kit rules for now). */
 export const ARENA_SCENARIOS: ScenarioDef[] = PLAYABLE_SCENARIOS.filter((s) => scenarioRuleset(s) === 'starter-kit');
@@ -13,7 +13,7 @@ export interface ArenaSetup {
 }
 
 /** A bot id the arena accepts: a built-in or registered one, or a remote one (registered later, from the saved addresses). */
-const knownBotId = (id: string): boolean => !!findBot(id) || id.startsWith('remote:');
+const knownBotId = (id: string): boolean => !!findBot(id) || id.startsWith(REMOTE_PREFIX);
 
 /**
  * The match the address asks for (`?scenario=&seed=&a=&b=`), or null when it names no scenario the bots can play or

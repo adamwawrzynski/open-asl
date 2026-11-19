@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { decide, resolveBot, rngFor, type BotSession } from '@asl/bots';
+import { REMOTE_PREFIX, decide, resolveBot, rngFor, type BotSession } from '@asl/bots';
 import { scenarioById } from '@asl/content';
 import type { Ping, Session } from '../game/session';
 import { captionFor } from './bots';
@@ -12,17 +12,11 @@ export interface ComputerSeat {
 
 export type ComputerSpeed = 'slow' | 'normal' | 'fast';
 
-/** Recorded with each of the computer's moves (`MatchActionDoc.bot.version`). */
-export const BOT_VERSION = 'random-1';
-
 /** The pause before each of the computer's moves, so the player can follow what it does. */
 const MOVE_DELAY_MS: Record<ComputerSpeed, number> = { slow: 1200, normal: 450, fast: 60 };
 
 /** After this many refused actions in a row the computer gives up rather than spin. */
 const MAX_REFUSALS = 25;
-
-/** Ids of bots served over HTTP (`@asl/bots` `remoteBot`). */
-const REMOTE_PREFIX = 'remote:';
 
 const NO_PINGS: Ping[] = [];
 
@@ -30,6 +24,8 @@ const NO_PINGS: Ping[] = [];
 interface Running {
   session: BotSession;
   rand: () => number;
+  /** `<id>@<version>` of the bot that was started: what a recorded move says played it (`MatchActionDoc.bot.version`). */
+  version: string;
 }
 
 /**
@@ -37,7 +33,8 @@ interface Running {
  * waits a moment and answers it with the seat's bot (`@asl/bots`, started once per game and side). `seat` null turns
  * the computer off (the game is over, or the board is locked). `paused` holds it back while the board plays out the
  * last move's effects. `onMove` is told how long the computer took, just before each move is submitted, so the
- * recording can carry it. `seed` (default: the scenario id) seeds the bot's randomness.
+ * recording can carry it. `seed` (default: the scenario id) seeds the bot's randomness. The result's `botVersion` is
+ * `<id>@<version>` of the started bot (null until it has started).
  *
  * The bot answers asynchronously: when the state changes, the computer is paused or the component unmounts while it
  * is still working, the pending request is aborted and its answer is discarded, never played.
@@ -84,11 +81,11 @@ export function useComputerOpponent(session: Session, scenarioId: string, balanc
         })
       : Promise.resolve(resolveBot(bot));
     found
-      .then((runtime) => runtime.start({ scenario, side, engine, seed, ...(balance.length > 0 ? { balance } : {}) }))
-      .then((botSession) => {
+      .then(async (runtime) => ({ runtime, botSession: await runtime.start({ scenario, side, engine, seed, ...(balance.length > 0 ? { balance } : {}) }) }))
+      .then(({ runtime, botSession }) => {
         if (cancelled) return botSession.dispose();
         started = botSession;
-        setRunning({ session: botSession, rand: rngFor(seed, side, bot) });
+        setRunning({ session: botSession, rand: rngFor(seed, side, bot), version: `${runtime.id}@${runtime.version}` });
       })
       .catch((e: unknown) => {
         if (cancelled) return;
@@ -146,5 +143,5 @@ export function useComputerOpponent(session: Session, scenarioId: string, balanc
   }, [state, myTurn, side, bot, paused, speed, gaveUp, retry, running]);
 
   // `stalled` is for a page too old to start the bot (see ComputerMatch); this bot is always in the bundle.
-  return { thinking: myTurn && !gaveUp, error, stalled: false, caption, pings: NO_PINGS };
+  return { thinking: myTurn && !gaveUp, error, stalled: false, caption, pings: NO_PINGS, botVersion: running?.version ?? null };
 }
