@@ -121,7 +121,7 @@ export const DEFAULT_PARAMS2: Heuristic2Params = {
   wKill: 1.2,
   wBlocker: 1.0,
   wHolder: 1.0,
-  wOtherTarget: 0.2,
+  wOtherTarget: 0.6,
   pAlreadySuppressed: 0.2,
   wKillVp: 0.3,
   wFireOpportunity: 0.5,

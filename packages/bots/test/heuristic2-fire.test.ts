@@ -7,8 +7,9 @@ import { decide, makeHeuristic2Bot, makeHeuristicBot, passBot, randomBot, rngFor
 import type { BotRuntime } from '../src';
 import { newMemory } from '../src/heuristic2/context';
 import type { H2Context } from '../src/heuristic2/context';
-import { chooseFire, outcomeVector, relevance, scoreFire2 } from '../src/heuristic2/fire';
+import { chooseFire, fireDiagnostics, outcomeVector, relevance, scoreFire2 } from '../src/heuristic2/fire';
 import { DEFAULT_PARAMS2, mergeParams2 } from '../src/heuristic2/params';
+import { buildTurnPlan } from '../src/heuristic2/plan';
 import type { TurnPlan } from '../src/heuristic2/plan';
 import { attackerOf, playMatch } from './harness';
 
@@ -123,9 +124,12 @@ describe('outcomeVector', () => {
 });
 
 describe('relevance and scoreFire2', () => {
-  it('a blocker is worth 1.2, another target 0.2; every target pinned × 0.2; the score scales with relevance', async () => {
+  it('a blocker is worth wBlocker + wOtherTarget, another target wOtherTarget; every target pinned × pAlreadySuppressed; the score scales with relevance', async () => {
     const { engine, view, legal, plan } = await firstPfph();
-    const ctx = ctxOf(engine, view, 'br', legal);
+    // The brief's numbers (1.2 vs 0.2, ratio 6) are for wOtherTarget 0.2 (its first default); Q pins them, P (the
+    // current defaults) the general form.
+    const Q = mergeParams2({ wOtherTarget: 0.2 });
+    const ctx = ctxOf(engine, view, 'br', legal, Q);
     // Both copies make every own unit SUPPORT, so no PFPh opportunity penalty enters the scores (the first sk-s17 plan
     // has no SUPPORT stack); the relevance terms read only goalHexes, blockers and the goal tree.
     const byUnit = new Map([...plan.byUnit].map(([u, as]) => [u, { ...as, role: 'support' as const }]));
@@ -140,15 +144,20 @@ describe('relevance and scoreFire2', () => {
     const T = hexOfLoc(declOf(a!).target);
     const units = enemyUnitsAt(view, engine, 'br', T);
     expect(units.length).toBeGreaterThan(0);
-    expect(relevance(asBlocker(T), T, units, P, ctx.env)).toBeCloseTo(1.2, 12);
-    expect(relevance(asOther(), T, units, P, ctx.env)).toBeCloseTo(0.2, 12);
+    expect(relevance(asBlocker(T), T, units, Q, ctx.env)).toBeCloseTo(1.2, 12);
+    expect(relevance(asOther(), T, units, Q, ctx.env)).toBeCloseTo(0.2, 12);
+    expect(relevance(asBlocker(T), T, units, P, ctx.env)).toBeCloseTo(P.wBlocker + P.wOtherTarget, 12);
+    expect(relevance(asOther(), T, units, P, ctx.env)).toBeCloseTo(P.wOtherTarget, 12);
     const pinned = units.map((u) => ({ ...u, tags: { ...u.tags, pinned: true } }));
-    expect(relevance(asBlocker(T), T, pinned, P, ctx.env)).toBeCloseTo(1.2 * 0.2, 12);
-    expect(relevance(asOther(), T, pinned, P, ctx.env)).toBeCloseTo(0.2 * 0.2, 12);
+    expect(relevance(asBlocker(T), T, pinned, Q, ctx.env)).toBeCloseTo(1.2 * 0.2, 12);
+    expect(relevance(asOther(), T, pinned, Q, ctx.env)).toBeCloseTo(0.2 * 0.2, 12);
+    expect(relevance(asOther(), T, pinned, P, ctx.env)).toBeCloseTo(P.wOtherTarget * P.pAlreadySuppressed, 12);
 
     const hi = scoreFire2(ctx, asBlocker(T), a!)!;
     const lo = scoreFire2(ctx, asOther(), a!)!;
     expect(hi / lo).toBeCloseTo(6, 6);
+    const pctx = ctxOf(engine, view, 'br', legal, P);
+    expect(scoreFire2(pctx, asBlocker(T), a!)! / scoreFire2(pctx, asOther(), a!)!).toBeCloseTo((P.wBlocker + P.wOtherTarget) / P.wOtherTarget, 6);
     // Non-fire actions are not scored.
     const end = legal.find((x) => x.type === 'endPhase');
     if (end) expect(scoreFire2(ctx, plan, end)).toBeNull();
@@ -234,5 +243,63 @@ describe('behaviour', () => {
     const r1 = await count(makeHeuristicBot());
     expect(r1).toBeGreaterThan(0);
     expect(h2).toBeLessThanOrEqual(0.5 * r1);
+  }, 600_000);
+});
+
+describe('defender fire', () => {
+  it('sk-s17 ge (defender) vs random: a decent shot at a target that is no blocker and near no goal hex scores >= fireEndBelow', async () => {
+    const sc = scenarioById('sk-s17')!;
+    const def = sc.sides.map((s) => s.side).find((s) => s !== attackerOf(sc))!;
+    const { engine } = newGame(sc, 'd0', { los: 'grid' });
+    /** A decent shot: an expected value term of at least half the largest relevance (wBlocker + wOtherTarget). */
+    const decent = 0.5;
+    let found: { score: number; chosen: boolean } | undefined;
+    for (let i = 0; i < 10 && !found; i++) {
+      await playMatch({
+        scenario: sc,
+        seed: `d${i}`,
+        bots: seat(sc, def, makeHeuristic2Bot(), randomBot),
+        onDecision: (ev) => {
+          if (found || ev.side !== def) return;
+          const fires = ev.legal.filter((a) => a.type === 'fire' || a.type === 'defFire');
+          if (fires.length === 0) return;
+          const ctx: H2Context = { ...ctxOf(engine, ev.view, def, ev.legal), init: { scenario: sc, side: def, engine, seed: `d${i}` } };
+          const plan = buildTurnPlan(ctx);
+          for (const a of fires) {
+            const d = declOf(a);
+            const T = hexOfLoc(d.target);
+            const units = enemyUnitsAt(ev.view, engine, def, T);
+            if (units.length === 0 || relevance(plan, T, units, P, ctx.env) !== P.wOtherTarget) continue;
+            const o = outcomeVector(ctx.env, def, a.type as 'fire' | 'defFire', d, P);
+            if (P.wBreak * o.brk + P.wPin * o.pin + P.wKill * o.elim < decent) continue;
+            found = { score: scoreFire2(ctx, plan, a)!, chosen: chooseFire(ctx, plan, ev.legal) !== null };
+            return;
+          }
+        },
+      });
+    }
+    expect(found).toBeDefined();
+    expect(found!.score).toBeGreaterThanOrEqual(P.fireEndBelow);
+    expect(found!.chosen).toBe(true);
+  }, 600_000);
+});
+
+describe('diagnostics', () => {
+  it('no IFT path throws while H2 plays a normal sk-s17 game on both sides', async () => {
+    const sc = scenarioById('sk-s17')!;
+    fireDiagnostics.outcomeThrows = 0;
+    const bots: Record<SideId, BotRuntime> = {};
+    for (const s of sc.sides) bots[s.side] = makeHeuristic2Bot();
+    let scored = 0;
+    await playMatch({
+      scenario: sc,
+      seed: 'd0',
+      bots,
+      onDecision: (ev) => {
+        if (ev.legal.some((a) => a.type === 'fire' || a.type === 'defFire')) scored++;
+      },
+    });
+    expect(scored).toBeGreaterThan(0);
+    expect(fireDiagnostics.outcomeThrows).toBe(0);
   }, 600_000);
 });

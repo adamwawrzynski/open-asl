@@ -41,7 +41,13 @@ export interface Outcome {
   pin: number;
 }
 
-const NONE: Outcome = { elim: 0, brk: 0, pin: 0 };
+const NONE: Outcome = Object.freeze({ elim: 0, brk: 0, pin: 0 });
+
+/**
+ * Throws this module swallowed (a rules regression would otherwise only show as fire that is never chosen):
+ * `outcomeThrows` counts infantry attacks whose IFT path threw in `scoreFire2` (scored as no outcome). Reset it in tests.
+ */
+export const fireDiagnostics = { outcomeThrows: 0 };
 
 /** P(2d6 + n > morale): a Morale Check with modifier `n` fails. */
 function pFail(n: number, morale: number): number {
@@ -106,7 +112,7 @@ export function iftOutcome(env: QueryEnv, column: number | null, drm: number, mo
         break;
     }
   }
-  const out = { elim, brk, pin };
+  const out: Outcome = Object.freeze({ elim, brk, pin });
   cache.set(key, out);
   return out;
 }
@@ -122,7 +128,7 @@ function moraleOf(env: QueryEnv, piece: Piece | undefined, p: Heuristic2Params):
 const mean = (os: Outcome[]): Outcome => {
   if (os.length === 0) return NONE;
   const s = os.reduce((a, o) => ({ elim: a.elim + o.elim, brk: a.brk + o.brk, pin: a.pin + o.pin }), NONE);
-  return { elim: s.elim / os.length, brk: s.brk / os.length, pin: s.pin / os.length };
+  return Object.freeze({ elim: s.elim / os.length, brk: s.brk / os.length, pin: s.pin / os.length });
 };
 
 /**
@@ -208,17 +214,15 @@ function cvpOf(env: QueryEnv, units: Piece[]): number {
 /**
  * How much a target matters to the plan: `wOtherTarget`, plus `wBlocker` when `targetHex` is a blocker, plus `wHolder`
  * when it is a goal hex or adjacent to one, plus `wKillVp` × the target units' casualty VP when eliminations count
- * (`killsCount`); times `pAlreadySuppressed` when every target unit is pinned or broken.
- *
- * `env` (an addition to the brief's signature, optional so that signature still works) is needed for the adjacency to
- * a goal hex and the casualty VP: without it only a goal hex itself counts as a holder and the kill VP term is 0.
+ * (`killsCount`); times `pAlreadySuppressed` when every target unit is pinned or broken. `env` (an addition to the
+ * brief's signature) gives the adjacency to a goal hex and the casualty VP.
  */
-export function relevance(plan: TurnPlan, targetHex: HexId, targetUnits: Piece[], p: Heuristic2Params, env?: QueryEnv): number {
+export function relevance(plan: TurnPlan, targetHex: HexId, targetUnits: Piece[], p: Heuristic2Params, env: QueryEnv): number {
   let r = p.wOtherTarget;
   if (plan.blockers.includes(targetHex)) r += p.wBlocker;
-  const nearGoal = plan.goalHexes.some((g) => g === targetHex || (env !== undefined && hexDistance(env, g, targetHex) <= 1));
+  const nearGoal = plan.goalHexes.some((g) => g === targetHex || hexDistance(env, g, targetHex) <= 1);
   if (nearGoal) r += p.wHolder;
-  if (env !== undefined && killsCount(plan)) r += p.wKillVp * cvpOf(env, targetUnits);
+  if (killsCount(plan)) r += p.wKillVp * cvpOf(env, targetUnits);
   if (targetUnits.length > 0 && targetUnits.every((u) => isPinned(u) || isBroken(u))) r *= p.pAlreadySuppressed;
   return r;
 }
@@ -276,6 +280,7 @@ export function scoreFire2(ctx: H2Context, plan: TurnPlan, a: Action): number | 
       try {
         o = outcomeVector(env, side, a.type, decl, p);
       } catch {
+        fireDiagnostics.outcomeThrows++;
         o = NONE;
       }
       const hex = hexOfLoc(decl.target);
