@@ -1,6 +1,6 @@
 import { PLAYABLE_SCENARIOS, scenarioById } from '@asl/content';
 import { scenarioRuleset, type ScenarioDef } from '@asl/rules';
-import { BOT_POLICIES } from '../ai/bots';
+import { BOTS } from '@asl/bots';
 
 /** The Starter Kit scenarios the bots can play (a bot plays only the Starter Kit rules for now). */
 export const ARENA_SCENARIOS: ScenarioDef[] = PLAYABLE_SCENARIOS.filter((s) => scenarioRuleset(s) === 'starter-kit');
@@ -18,7 +18,7 @@ export function arenaFromParams(params: URLSearchParams): ArenaSetup | null {
   if (!scenario || !ARENA_SCENARIOS.includes(scenario)) return null;
   const bot = (key: string) => {
     const id = params.get(key) ?? '';
-    return id in BOT_POLICIES ? id : 'random';
+    return Object.hasOwn(BOTS, id) ? id : 'random';
   };
   return { scenario, seed: params.get('seed') || 'arena', bots: [bot('a'), bot('b')] };
 }

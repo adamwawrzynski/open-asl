@@ -120,8 +120,8 @@ function ArenaMatch({ setup }: { setup: ArenaSetup }) {
   // The board plays out each result (dice, effects) before the next move; the viewer's Pause holds the bots as well.
   const hold = { paused: revealing || paused, speed };
   const [sideA, sideB] = scenario.sides.map((s) => s.side) as [string, string];
-  const a = useComputerOpponent(played, scenario.id, [], { side: sideA, bot: bots[0] }, hold);
-  const b = useComputerOpponent(played, scenario.id, [], { side: sideB, bot: bots[1] }, hold);
+  const a = useComputerOpponent(played, scenario.id, [], { side: sideA, bot: bots[0] }, { ...hold, seed });
+  const b = useComputerOpponent(played, scenario.id, [], { side: sideB, bot: bots[1] }, { ...hold, seed });
   // A spectator: nothing on the board can be clicked for either side, and there is no undo.
   const session: Session = { ...played, mySide: null, undo: () => {}, canUndo: false };
   const name = (side: string) => scenario.sides.find((s) => s.side === side)?.name ?? side;

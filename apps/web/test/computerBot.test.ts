@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { ALL_SCENARIOS, newGame } from '@asl/content';
-import { scenarioRuleset } from '@asl/rules';
+import { scenarioRuleset, type ScenarioDef } from '@asl/rules';
+import type { Engine } from '@asl/engine';
 import { COMPUTER_AVAILABLE, computerSides } from '@asl/platform';
-import { BOT_POLICIES, captionFor, chooseBotAction, policyFor, randomPolicy } from '../src/ai/bots';
+import { BOTS, decide, resolveBot, type BotSession } from '@asl/bots';
+import { captionFor } from '../src/ai/bots';
+import { resolveBot as resolveBotViaApp } from '../src/ai/bots';
 
 /** A small deterministic random source, so a failure reproduces. */
 function mulberry(seed: number) {
@@ -24,17 +27,21 @@ describe('the computer opponent', () => {
   });
 
   it('falls back to the random bot for an id it does not know', () => {
-    expect(policyFor('no-such-bot')).toBe(randomPolicy);
-    expect(BOT_POLICIES['tactician']).toBe(randomPolicy);
+    expect(resolveBot('no-such-bot')).toBe(BOTS['random']);
+    expect(resolveBot('tactician')).toBe(BOTS['random']);
+    expect(resolveBotViaApp).toBe(resolveBot);
   });
 
-  it('answers only its own decisions', () => {
+  const startRandom = async (sc: ScenarioDef, engine: Engine, side: string): Promise<BotSession> =>
+    resolveBot('random').start({ scenario: sc, side, engine, seed: 'test' });
+
+  it('answers only its own decisions', async () => {
     const sc = ALL_SCENARIOS.find((s) => s.id === 'sk-s7')!;
     const { engine, state } = newGame(sc, 'bot-turn');
     const owner = engine.currentDecision(state)!.owner;
     const other = sc.sides.find((s) => s.side !== owner)!.side;
-    expect(chooseBotAction(engine, state, other, randomPolicy)).toBeNull();
-    const a = chooseBotAction(engine, state, owner, randomPolicy, mulberry(1))!;
+    expect(await decide(engine, state, other, await startRandom(sc, engine, other))).toBeNull();
+    const a = (await decide(engine, state, owner, await startRandom(sc, engine, owner), { rand: mulberry(1) }))!;
     expect(a.side).toBe(owner);
     expect(engine.validate(state, a)).toBeNull();
   });
@@ -42,9 +49,10 @@ describe('the computer opponent', () => {
   // Every Starter Kit scenario the lobby offers: a human who ends every phase against the bot must reach the end of the game,
   // and every action the bot picks must be accepted by the engine.
   const starterKit = ALL_SCENARIOS.filter((s) => s.status !== 'coming-soon' && scenarioRuleset(s) === 'starter-kit');
-  it.each(starterKit.map((s) => [s.id, s] as const))('plays %s to the end against a human who only ends phases', (_id, sc) => {
+  it.each(starterKit.map((s) => [s.id, s] as const))('plays %s to the end against a human who only ends phases', async (_id, sc) => {
     const { engine, state: s0 } = newGame(sc, 'vs-bot', { los: 'grid' });
     const botSide = sc.sides[1]!.side;
+    const session = await startRandom(sc, engine, botSide);
     const rand = mulberry(7);
     let state = s0;
     let botMoves = 0;
@@ -52,7 +60,7 @@ describe('the computer opponent', () => {
       const d = engine.currentDecision(state)!;
       let action;
       if (d.owner === botSide) {
-        action = chooseBotAction(engine, state, botSide, randomPolicy, rand)!;
+        action = (await decide(engine, state, botSide, session, { rand }))!;
         botMoves++;
       } else {
         const legal = engine.legalActions(state, d.owner);

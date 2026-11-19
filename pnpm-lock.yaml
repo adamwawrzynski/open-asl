@@ -59,6 +59,9 @@ importers:
       '@asl/aar':
         specifier: workspace:*
         version: link:../../packages/aar
+      '@asl/bots':
+        specifier: workspace:*
+        version: link:../../packages/bots
       '@asl/content':
         specifier: workspace:*
         version: link:../../packages/content

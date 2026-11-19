@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@asl/aar": "workspace:*",
+    "@asl/bots": "workspace:*",
     "@asl/content": "workspace:*",
     "@asl/engine": "workspace:*",
     "@asl/platform": "workspace:*",
