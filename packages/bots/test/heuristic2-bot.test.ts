@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { newGame, scenarioById } from '@asl/content';
-import { secretLengthParams } from '@asl/rules';
+import { redactState, secretLengthParams } from '@asl/rules';
 import type { Action, SideId } from '@asl/engine';
-import { findBot, heuristic2Bot, isEndAction, makeHeuristic2Bot, passBot, randomBot } from '../src';
-import type { BotRuntime } from '../src';
+import { findBot, heuristic2Bot, makeHeuristic2Bot, passBot, randomBot } from '../src';
+import type { BotChoose, BotRuntime } from '../src';
 import { DEFAULT_PARAMS2, mergeParams2 } from '../src/heuristic2/params';
-import { narrowestEnd } from '../src/heuristic2/context';
-import { attackerOf, playMatch } from './harness';
+import { isH2End, narrowestEnd } from '../src/heuristic2/context';
+import { createHeuristic2Policy } from '../src/heuristic2/policy';
+import { advanceUntil, attackerOf, playMatch } from './harness';
 
 /** `bot` on `side`, `opp` on every other side. */
 function seat(sc: { sides: { side: SideId }[] }, side: SideId, bot: BotRuntime, opp: BotRuntime): Record<SideId, BotRuntime> {
@@ -62,23 +63,54 @@ describe('heuristic2 skeleton', () => {
     }
   }, 120_000);
 
-  it('caps actions per phase', async () => {
-    const sc = scenarioById('demo-crossroads')!;
+  /** Most non-end actions (H2's reading: `vmove.end` is an end, see `isH2End`) of the lma-4 attacker in one (turn, phase). */
+  async function maxPerPair(over: Partial<typeof DEFAULT_PARAMS2>) {
+    const sc = scenarioById('lma-4')!;
     const side = attackerOf(sc);
     const counts = new Map<string, number>();
     const m = await playMatch({
       scenario: sc,
       seed: 'd0',
-      bots: seat(sc, side, makeHeuristic2Bot({ maxActionsPerPhase: 3 }), randomBot),
+      bots: seat(sc, side, makeHeuristic2Bot(over), randomBot),
       onDecision: (ev) => {
-        if (ev.side !== side || isEndAction(ev.action)) return;
+        if (ev.side !== side || isH2End(ev.action)) return;
         const k = `${ev.view.turn}|${ev.view.phase}`;
         counts.set(k, (counts.get(k) ?? 0) + 1);
       },
     });
-    for (const n of counts.values()) expect(n).toBeLessThanOrEqual(3);
-    expect(m.sides[side]!.maxNonEndPerPair).toBeLessThanOrEqual(3);
+    expect(m.capped).toBe(false);
+    return { max: Math.max(0, ...counts.values()), harness: m.sides[side]!.maxNonEndPerPair };
+  }
+
+  it('caps actions per phase: the cap binds and is hit', async () => {
+    // With the defaults the same game has a pair above 3, so a cap of 3 binds; with the cap the most is exactly 3.
+    const free = await maxPerPair({});
+    expect(free.max).toBeGreaterThan(3);
+    const capped = await maxPerPair({ maxActionsPerPhase: 3 });
+    expect(capped.max).toBe(3);
+    // lma-4 has no vehicles, so the harness (whose `isEndAction` lacks `vmove.end`) counts the same.
+    expect(capped.harness).toBe(3);
   }, 120_000);
+
+  it('at the cap with no end action legal still takes a legal action', async () => {
+    const sc = scenarioById('demo-crossroads')!;
+    const side = attackerOf(sc);
+    const { engine, state } = await advanceUntil({ scenario: sc, seed: 'd0', until: (s) => s.phase === 'MPh' && s.attacker === side });
+    const view = redactState(engine, state, side);
+    const nonEnd = engine.legalActions(state, side).filter((a) => !isH2End(a));
+    expect(nonEnd.length).toBeGreaterThan(0);
+    const policy = createHeuristic2Policy({ scenario: sc, side, engine, seed: 'd0' }, { ...DEFAULT_PARAMS2, maxActionsPerPhase: 1 });
+    const legal = [nonEnd[0]!];
+    const req = { view, legal, rand: () => 0.5 } as unknown as BotChoose;
+    expect(policy(req)).toBe(legal[0]); // the first non-end action of the pair reaches the cap
+    expect(policy(req)).toBe(legal[0]); // at the cap, with nothing to end with
+  }, 120_000);
+
+  it('counts vmove.end as an end action', () => {
+    expect(isH2End({ type: 'vmove.end' } as Action)).toBe(true);
+    expect(isH2End({ type: 'move.end' } as Action)).toBe(true);
+    expect(isH2End({ type: 'vmove.start' } as Action)).toBe(false);
+  });
 
   it('records the longest secret length as the attacker', async () => {
     const sc = scenarioById('sk-s36')!;
