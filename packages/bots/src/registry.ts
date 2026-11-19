@@ -1,4 +1,5 @@
 import { heuristicBot } from './heuristic';
+import { heuristic2Bot } from './heuristic2';
 import { passBot } from './pass';
 import { randomBot } from './random';
 import type { BotRuntime } from './types';
@@ -8,6 +9,7 @@ export const BOTS: Record<string, BotRuntime> = {
   random: randomBot,
   pass: passBot,
   heuristic: heuristicBot,
+  heuristic2: heuristic2Bot,
 };
 
 /** The built-in bots a player can pick by name (the `tactician` id is an alias older matches carry, not a choice). */

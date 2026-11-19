@@ -6,7 +6,7 @@
  *
  * Env (defaults in brackets):
  *   BOT        id of the bot under test (`findBot`)                                   [heuristic]
- *   BOT_PARAMS JSON of `Heuristic2Params` overrides; only for `heuristic2`, ignored when the bot has no factory yet
+ *   BOT_PARAMS JSON of `Heuristic2Params` overrides; only for `heuristic2`
  *   OPP        id of the opponent                                                     [pass]
  *   SCEN       `all` (the starter-kit PLAYABLE_SCENARIOS) or a comma list of ids      [all]
  *   ROLE       `att` | `def` | `both`: the side(s) BOT plays                          [both]
@@ -35,11 +35,10 @@ function botById(id: string): BotRuntime {
   return b;
 }
 
-/** The bot under test; `heuristic2` is built with BOT_PARAMS once its factory exists. */
+/** The bot under test; `heuristic2` is built with BOT_PARAMS when given. */
 function botUnderTest(id: string): BotRuntime {
   const params = process.env.BOT_PARAMS;
-  const make = (bots as Record<string, unknown>).makeHeuristic2Bot;
-  if (id === 'heuristic2' && params && typeof make === 'function') return (make as (over: unknown) => BotRuntime)(JSON.parse(params));
+  if (id === 'heuristic2' && params) return bots.makeHeuristic2Bot(JSON.parse(params));
   return botById(id);
 }
 

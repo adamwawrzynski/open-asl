@@ -1,0 +1,127 @@
+/**
+ * The Heuristic 2 policy: a greedy per-decision dispatcher (no search) over the redacted `req.view`, `req.legal`,
+ * `statics(env)` and `req.rand`. This is the skeleton: legal by construction, with the rules below in this order
+ * (later tasks insert the turn plan and the phase handlers between rules 5 and 4).
+ *
+ *  0.  Setup: any `setup.*` legal action takes the first legal action (custom setup is out of scope).
+ *  0b. `length.choose`: the option with the most turns when `secretLengthLongest` holds and this side has a victory
+ *      condition of its own, else the option with the fewest turns.
+ *  5.  Loop cap (checked first after 0/0b): once this session has chosen `maxActionsPerPhase` non-end actions in the
+ *      view's `turn|phase` pair, take the narrowest end action.
+ *  4.  Rally: `rally.rally`, `rally.selfRally`, `rally.dmRemove`, then the `rout.step` farthest from the nearest
+ *      visible enemy unit.
+ *  default: the narrowest end action, else the first legal action.
+ */
+import { cubeDistance } from '@asl/engine';
+import type { Action, HexId, Piece, QueryEnv, SideId } from '@asl/engine';
+import { hexOf, hexOfLoc, secretLengthParams, statics } from '@asl/rules';
+import type { BotChoose, BotInit } from '../types';
+import { isEndAction } from '../util';
+import { narrowestEnd, newMemory } from './context';
+import type { H2Context } from './context';
+import type { Heuristic2Params } from './params';
+
+/** Hooks for tests and diagnostics. */
+export interface H2Hooks {
+  /** Called with the turn plan each time one is built (typed to `TurnPlan` in a later task). */
+  onPlan?: (plan: unknown) => void;
+}
+
+/** Rally actions in order of preference. */
+const RALLY_PREFERENCE = ['rally.rally', 'rally.selfRally', 'rally.dmRemove'];
+
+/** Distance between two hexes, off-board hexes included; Infinity if either is unknown. */
+function hexDistance(env: QueryEnv, a: HexId, b: HexId): number {
+  const { map } = statics(env);
+  const ha = map.hex(a) ?? map.offboardHex(a);
+  const hb = map.hex(b) ?? map.offboardHex(b);
+  if (!ha || !hb) return Infinity;
+  return cubeDistance(ha.cube, hb.cube);
+}
+
+/** A visible enemy unit on the map (stand-ins included; SW, guns and wrecks are not units). */
+function isEnemyUnit(env: QueryEnv, p: Piece, side: SideId): boolean {
+  if (p.side === side || p.loc.kind !== 'hex') return false;
+  const d = statics(env).counters[p.defId];
+  if (!d) return true;
+  if (d.kind === 'sw' || d.kind === 'gun') return false;
+  return p.tags['wreck'] !== true;
+}
+
+/** The `rout.step` whose destination is farthest from the nearest enemy unit (first on ties); undefined if none. */
+function bestRoutStep(c: H2Context): Action | undefined {
+  const enemies: HexId[] = [];
+  for (const id of Object.keys(c.env.state.pieces).sort()) {
+    const p = c.env.state.pieces[id]!;
+    if (!isEnemyUnit(c.env, p, c.side)) continue;
+    const h = hexOf(c.env.state, p);
+    if (h !== null) enemies.push(h);
+  }
+  let best: Action | undefined;
+  let bestD = -Infinity;
+  for (const a of c.legal) {
+    if (a.type !== 'rout.step') continue;
+    const to = hexOfLoc(a.to as string);
+    let d = Infinity;
+    for (const e of enemies) d = Math.min(d, hexDistance(c.env, to, e));
+    if (best === undefined || d > bestD) {
+      best = a;
+      bestD = d;
+    }
+  }
+  return best;
+}
+
+/** The `length.choose` to take (rule 0b); undefined when the scenario has no secret length. */
+function chooseLength(c: H2Context): Action | undefined {
+  const options = secretLengthParams(c.env)?.options;
+  if (!options || options.length === 0) return undefined;
+  const own = statics(c.env).scenario.victory.some((v) => v.side === c.side);
+  const longest = c.p.secretLengthLongest && own;
+  let pick = 0;
+  options.forEach((o, i) => {
+    const t = options[pick]!.turns;
+    if (longest ? o.turns > t : o.turns < t) pick = i;
+  });
+  return c.legal.find((a) => a.type === 'length.choose' && a.option === pick);
+}
+
+export function createHeuristic2Policy(init: BotInit, p: Heuristic2Params, _hooks: H2Hooks = {}): (req: BotChoose) => Action {
+  const mem = newMemory();
+
+  /** Records `a` against the loop cap of the view's `turn|phase` pair and returns it. */
+  function take(c: H2Context, a: Action): Action {
+    if (!isEndAction(a)) {
+      const k = `${c.view.turn}|${c.view.phase}`;
+      mem.counts.set(k, (mem.counts.get(k) ?? 0) + 1);
+    }
+    return a;
+  }
+
+  return (req: BotChoose): Action => {
+    const first = req.legal[0];
+    if (first === undefined) throw new Error('heuristic2: no legal actions');
+    const c: H2Context = { env: init.engine.env(req.view), view: req.view, side: init.side, legal: req.legal, rand: req.rand, p, mem, init };
+
+    // (0) Setup.
+    if (c.legal.some((a) => a.type.startsWith('setup.'))) return take(c, first);
+
+    // (0b) Secret game length.
+    if (c.legal.some((a) => a.type === 'length.choose')) return take(c, chooseLength(c) ?? first);
+
+    // (5) Loop cap.
+    const end = narrowestEnd(c.legal);
+    if (end && (mem.counts.get(`${c.view.turn}|${c.view.phase}`) ?? 0) >= p.maxActionsPerPhase) return take(c, end);
+
+    // (4) Rally and rout.
+    for (const t of RALLY_PREFERENCE) {
+      const a = c.legal.find((x) => x.type === t);
+      if (a) return take(c, a);
+    }
+    const rout = bestRoutStep(c);
+    if (rout) return take(c, rout);
+
+    // (default) End, else the first legal action.
+    return take(c, end ?? first);
+  };
+}

@@ -1,0 +1,145 @@
+/** Tunable weights and limits of the Heuristic 2 (maneuver-first) bot. Every tunable lives here so CMA-ES can optimise it. */
+export interface Heuristic2Params {
+  // movement / path
+  /** Weight of progress toward the goal (objective value of a path). */
+  wObjective: number;
+  /** Weight of the expected fire a path is exposed to (penalty). */
+  wPathExposure: number;
+  /** Weight of the cover a path offers. */
+  wPathCover: number;
+  /** Weight of staying close to friendly stacks. */
+  wCohesion: number;
+  /** A move is stopped when the threat of the next hex exceeds this (scaled by the stack's strength). */
+  pStopThreat: number;
+  /** Weight of the turn pressure: how much the remaining turn budget pushes stacks forward. */
+  wUrgency: number;
+  /** With this many own Player Turns (or fewer) left, every stack in reach goes all in. */
+  pAllInTurns: number;
+  /** End the movement of a stack when the best step scores below this value. */
+  endBelow: number;
+  /** Hard cap on non-end actions taken in one `(turn, phase)` pair. */
+  maxActionsPerPhase: number;
+  // roles / plan
+  /** How much more movement than needed the plan keeps in hand before it commits stacks to fire support. */
+  pManeuverSurplus: number;
+  /** Smallest share of the force (by fire power) kept as support. */
+  pMinSupportShare: number;
+  /** Number of spare targets a support stack keeps before it is released to maneuver. */
+  pSpareTargets: number;
+  /** A goal branch is replaced only when another is better by this margin (hysteresis). */
+  pSwitchMargin: number;
+  /** Fire-power ratio from which a defender counterattacks. */
+  pCounterattackRatio: number;
+  /** Weight of preserving own units (casualty aversion). */
+  wPreserve: number;
+  // fire
+  /** Weight of expected fire damage dealt. */
+  wFire: number;
+  /** Do not fire when the best fire scores below this value. */
+  fireEndBelow: number;
+  /** Weight of breaking a target. */
+  wBreak: number;
+  /** Weight of pinning a target. */
+  wPin: number;
+  /** Weight of killing a target. */
+  wKill: number;
+  /** Weight of hitting a stack that blocks the path. */
+  wBlocker: number;
+  /** Weight of hitting a stack that holds an objective. */
+  wHolder: number;
+  /** Weight of a target that is neither a blocker nor a holder. */
+  wOtherTarget: number;
+  /** Factor of the value of a target that is already suppressed. */
+  pAlreadySuppressed: number;
+  /** Weight of the casualty victory points a kill is worth. */
+  wKillVp: number;
+  /** Weight of holding fire for a better opportunity. */
+  wFireOpportunity: number;
+  /** Assumed To Hit chance of ordnance. */
+  pOrdnanceHit: number;
+  /** Assumed chance that a hit kills an AFV. */
+  pAfvKillGivenHit: number;
+  // threat / knowledge
+  /** Factor of the threat of an enemy that is suppressed. */
+  pSuppressedThreatFactor: number;
+  /** Fire power assumed for an unknown ("?") stand-in. */
+  pStandInFp: number;
+  /** Morale assumed for an unknown ("?") stand-in. */
+  pStandInMorale: number;
+  // soft vetoes
+  /** Weight of the risk of a casualty-victory-point loss (soft penalty, never a hard constraint). */
+  wVetoRisk: number;
+  /** Weight of the loss ratio (soft penalty, never a hard constraint). */
+  wLossRatio: number;
+  // time
+  /** Turns of margin kept against the secret game length. */
+  pSecretLengthMargin: number;
+  // vehicles
+  /** Most turret changes a vehicle makes in one Player Turn. */
+  pMaxTurretChanges: number;
+  // booleans
+  /** Advance into Close Combat. */
+  useCcAdvance: boolean;
+  /** Vehicles move onto the map (enter). */
+  vehiclesEnter: boolean;
+  /** Record the longest secret game length when the side has victory conditions of its own. */
+  secretLengthLongest: boolean;
+}
+
+export const DEFAULT_PARAMS2: Heuristic2Params = {
+  wObjective: 1,
+  wPathExposure: 1.0,
+  wPathCover: 0.5,
+  wCohesion: 0.2,
+  pStopThreat: 2.0,
+  wUrgency: 2.0,
+  pAllInTurns: 1.5,
+  endBelow: 0,
+  maxActionsPerPhase: 150,
+  pManeuverSurplus: 1.5,
+  pMinSupportShare: 0.25,
+  pSpareTargets: 1,
+  pSwitchMargin: 0.2,
+  pCounterattackRatio: 1.5,
+  wPreserve: 1.0,
+  wFire: 1.0,
+  fireEndBelow: 0.3,
+  wBreak: 1.0,
+  wPin: 0.5,
+  wKill: 1.2,
+  wBlocker: 1.0,
+  wHolder: 1.0,
+  wOtherTarget: 0.2,
+  pAlreadySuppressed: 0.2,
+  wKillVp: 0.3,
+  wFireOpportunity: 0.5,
+  pOrdnanceHit: 0.4,
+  pAfvKillGivenHit: 0.5,
+  pSuppressedThreatFactor: 0.2,
+  pStandInFp: 4,
+  pStandInMorale: 7,
+  wVetoRisk: 0.5,
+  wLossRatio: 0.5,
+  pSecretLengthMargin: 1,
+  pMaxTurretChanges: 1,
+  useCcAdvance: true,
+  vehiclesEnter: true,
+  secretLengthLongest: true,
+};
+
+/**
+ * Defaults with `over` applied on top; never mutates `DEFAULT_PARAMS2`. An override is dropped when its key is not a
+ * parameter, it is `undefined`, it is a number that is not finite, or its `typeof` differs from the default's (a
+ * stray value would otherwise turn scores into NaN and silently change the parameter hash).
+ */
+export function mergeParams2(over: Partial<Heuristic2Params> = {}): Heuristic2Params {
+  const merged: Record<string, unknown> = { ...DEFAULT_PARAMS2 };
+  for (const [k, v] of Object.entries(over)) {
+    if (!Object.hasOwn(DEFAULT_PARAMS2, k) || v === undefined) continue;
+    const def = (DEFAULT_PARAMS2 as unknown as Record<string, unknown>)[k];
+    if (typeof v !== typeof def) continue;
+    if (typeof v === 'number' && !Number.isFinite(v)) continue;
+    merged[k] = v;
+  }
+  return merged as unknown as Heuristic2Params;
+}
