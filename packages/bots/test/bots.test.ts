@@ -12,6 +12,9 @@ describe('registry', () => {
     expect(resolveBot('tactician')).toBe(randomBot);
     expect(resolveBot('nope')).toBe(randomBot);
     expect(resolveBot('pass')).toBe(passBot);
+    // Object.prototype members are not bots.
+    expect(resolveBot('toString')).toBe(randomBot);
+    expect(resolveBot('constructor')).toBe(randomBot);
     expect(BOT_CHOICES.map((b) => b.id)).toEqual(['random', 'pass']);
     expect(Object.keys(BOTS)).toEqual(['random', 'pass']);
   });

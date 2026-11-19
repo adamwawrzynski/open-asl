@@ -1,0 +1,83 @@
+# @asl/bots
+
+Computer opponents for Open ASL. A bot is a `BotRuntime` (`src/types.ts`); a game starts one `BotSession` per side and asks it
+to `choose` one of the legal actions. The registry (`src/registry.ts`) maps ids to bots; `registerBot`, `unregisterBot` and
+`findBot` let remote bots join at runtime.
+
+## Remote bots (HTTP protocol, version 1)
+
+A bot can run anywhere and be reached over HTTP+JSON. `base` is the address of one bot, for example
+`https://bots.example/heuristic-r1`. `remoteBot(base, opts?)` (`src/remote.ts`) is the adapter; the web app and the
+evaluation harness both use it.
+
+**A bot never sees the full game state.** `view` is `redactState(...)` for the bot's own side (what that player may
+see); `legal` is computed from the real state, and the bot answers with an index into it.
+
+### `GET {base}/describe`
+
+```json
+{ "v": 1, "id": "heuristic-r1", "name": "Heuristic R1", "version": "1.0.3",
+  "params": { "depth": 2 }, "paramsHash": "9f2c...", "supports": { "scenarios": ["sk-s7", "sk-s8"] } }
+```
+
+`supports` is optional (omitted: every scenario). The bot's id in the registry is `remote:` plus this `id`.
+
+### `POST {base}/start`
+
+```json
+{ "session": "6f1c...-uuid", "scenarioId": "sk-s7", "side": "ger", "seed": "abc", "balance": ["rus"] }
+```
+
+`balance` is sent only when the game has balance options. Answer: `{}`.
+
+### `POST {base}/choose`
+
+```json
+{ "session": "6f1c...-uuid", "view": { "...": "redacted GameState" }, "legal": [ { "type": "endPhase", "side": "ger", "decisionId": "d1" } ],
+  "seed": "abc", "budgetMs": 2000 }
+```
+
+Answer: `{ "index": 0 }`, an index into `legal`. `budgetMs` is optional. A network error, a status other than 2xx, a body that is
+not JSON, an index outside `legal`, or no answer within 30 s (the default `timeoutMs`) is an error: the game shows it and
+pauses; it never falls back to another bot.
+
+### `POST {base}/end`
+
+```json
+{ "session": "6f1c...-uuid" }
+```
+
+Answer: `{}`. Sent without waiting when the game ends or the session is dropped.
+
+### Addresses and CORS
+
+`https:` addresses work from any page; `http:` only for `localhost` and `127.0.0.1` (browsers block other plain-http
+requests as mixed content). The web app calls the bot from the player's browser, so the server must answer `OPTIONS`
+preflight requests and send:
+
+```
+Access-Control-Allow-Origin: *
+Access-Control-Allow-Headers: content-type
+Access-Control-Allow-Methods: GET, POST, OPTIONS
+```
+
+(add any custom header you use with the `headers` option to `Access-Control-Allow-Headers`). Everything in `view` is sent
+to the address the player entered, so only add bots you trust.
+
+## Manifest (a list of bots)
+
+`loadManifest(url)` (`src/manifest.ts`) reads a JSON list; `registerManifestBots(entries)` connects each entry through
+`remoteBot` and registers it as `remote:<id>` with a name like "Heuristic R1 (hard, ~1480)".
+
+```json
+{ "v": 1,
+  "bots": [
+    { "id": "heuristic-r1", "name": "Heuristic R1", "version": "1.0.3", "description": "Scores moves by a hand-tuned evaluation.",
+      "level": "hard", "endpoint": "heuristic-r1", "params": { "depth": 2 }, "paramsHash": "9f2c...",
+      "rating": { "global": 1480, "perScenario": { "sk-s7": 1510 } },
+      "supports": { "scenarios": ["sk-s7"] } } ] }
+```
+
+- `v` must be `1`; `id` matches `^[a-z0-9._-]{1,40}$`; `level` is `easy`, `medium` or `hard`.
+- `endpoint` may be relative; it is resolved against the manifest's address.
+- An invalid entry is skipped; the reasons are in the `warnings` property of the returned array.

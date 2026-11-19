@@ -7,6 +7,8 @@ export interface BotInit {
   side: SideId;
   engine: Engine;
   seed: string;
+  /** The balance options (side ids) the game was set up with, when the host knows them. */
+  balance?: string[];
 }
 
 /** One decision request: pick exactly one of `legal`. */
