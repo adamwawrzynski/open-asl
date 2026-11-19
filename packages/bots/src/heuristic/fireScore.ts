@@ -1,6 +1,10 @@
 /**
  * Fire scoring for the heuristic bot (M1 design 4.4).
  *
+ * SCALES DIFFER: infantry fire scores `wFire` times an expected IFT severity in [0, 5]; ordnance scores `wFire` times
+ * FP / (1 + distance) with no To Hit probability (see below). The two are not calibrated against each other; the
+ * policy that compares them (Task 7) has to account for that.
+ *
  * Path taken: the real IFT. Infantry fire (`fire`, `defFire`) is scored as `wFire` times the expected IFT result
  * severity over the 2d6 distribution, read from `statics(env).tables.ift` (weights: KIA 5, K 4, NMC/MC 3, PTC 1,
  * anything else 0; a null column, below the first, scores 0). The inputs come from the rules package itself:
@@ -12,8 +16,10 @@
  *
  * Simplifications: cowering, ROF, breakdown and FPF are ignored. Firers whose Location has no clear LOS to the target
  * add nothing (as when the attack resolves). Targets the bot may attack only as Area Fire (concealed "?" stand-ins in
- * the redacted view) are scored at the halved Area Fire column; an attack on a Location with no visible target is
- * treated the same way (conservative: something unknown may be there).
+ * the redacted view) are scored at the halved Area Fire column. `buildAttack` never lists a "?" stand-in (its counter
+ * kind is 'unknown', not personnel), so an attack with no target unit scores 0 unless the redacted view shows an enemy
+ * "?" stand-in in the target Location: that is a concealed stack, scored as one target at the Area Fire column. A
+ * Location holding only an unpossessed enemy SW (which `fireTargets` offers but nothing there can be affected) scores 0.
  *
  * Ordnance (`fire.ordnance`, `defFire.ordnance`) has a To Hit roll before any IFT effect, so it is approximated as
  * `wFire * weaponFp(weapon) / (1 + distance)`. A weapon whose `weaponFp` is 0 (a mortar, a LATW, a Gun without IFE)
@@ -34,6 +40,8 @@ import {
   hexOf,
   hexOfLoc,
   iftColumn,
+  locOf,
+  UNKNOWN_DEF_ID,
   moveState,
   movingInfo,
   ordnanceOf,
@@ -48,6 +56,7 @@ import type { HeuristicParams } from './params';
 /** Probability of each 2d6 total, index = total. */
 const DR_PROB: readonly number[] = [0, 0, 1, 2, 3, 4, 5, 6, 5, 4, 3, 2, 1].map((n) => n / 36);
 
+/** Mirrors `severity` in rules/src/sk1/fire.ts (KIA 5, K 4, NMC/MC 3, PTC 1); ignores the result's magnitude (`n`) by design. */
 function severity(r: IftResult): number {
   switch (r.kind) {
     case 'KIA':
@@ -126,6 +135,11 @@ function ordnanceFp(env: QueryEnv, weapon: PieceId): number {
   }
 }
 
+/** Whether the (redacted) view shows a "?" stand-in of the enemy in `loc`: a concealed stack the bot cannot identify. */
+function hasEnemyStandIn(env: QueryEnv, side: SideId, loc: LocId): boolean {
+  return Object.values(env.state.pieces).some((p) => p.side !== side && p.defId === UNKNOWN_DEF_ID && p.loc.kind === 'hex' && locOf(env.state, p) === loc);
+}
+
 /** Attack context for an infantry fire declaration, as the rules would build it when resolving the action. */
 function attackFor(env: QueryEnv, side: SideId, type: string, decl: FireDeclaration): FireAttackCtx {
   if (type === 'defFire') {
@@ -138,9 +152,15 @@ function attackFor(env: QueryEnv, side: SideId, type: string, decl: FireDeclarat
   return buildAttack(env, decl, PHASE_FIRE_MODE[env.state.phase] ?? 'prep', side);
 }
 
-/** Expected IFT severity of an infantry fire declaration, averaged over its targets. */
-function infantrySeverity(env: QueryEnv, side: SideId, type: string, decl: FireDeclaration): number {
+/**
+ * Expected IFT severity (0..5) of an infantry fire declaration (`fire` or `defFire`), averaged over its targets. Unlike
+ * `scoreFireAction` it does not catch: it throws where the IFT path cannot be worked out (exported for tests, which
+ * use it to prove the IFT path, not the fallback, produces the scores).
+ */
+export function infantryFireSeverity(env: QueryEnv, side: SideId, type: 'fire' | 'defFire', decl: FireDeclaration): number {
   const whole = attackFor(env, side, type, decl);
+  // No target unit: nothing to affect, unless a concealed stack ("?" stand-in) sits there.
+  if (whole.targets.length === 0 && !hasEnemyStandIn(env, side, decl.target)) return 0;
   // Firers without a clear LOS add nothing (SK1 3.2): keep only the sighted Locations.
   const clear = new Map<LocId, boolean>();
   for (const part of whole.parts) {
@@ -155,8 +175,9 @@ function infantrySeverity(env: QueryEnv, side: SideId, type: string, decl: FireD
   const drm = withoutSecrets(env.explain('fire.drm', { attack }, 0)).value;
   const area = new Set(env.query('fire.areaTargets', { attack }, [] as PieceId[]));
   const areaColumn = area.size > 0 || attack.targets.length === 0 ? iftColumn(env, attackFp(env, { ...attack, vsConcealed: true })) : null;
-  if (attack.targets.length === 0) return expectedIftSeverity(env, areaColumn, drm);
 
+  // Only a concealed stand-in there: one target attacked as Area Fire.
+  if (attack.targets.length === 0) return expectedIftSeverity(env, areaColumn, drm);
   let sum = 0;
   for (const u of attack.targets) {
     const unitDrm = env.query('fire.unitDrm', { attack, unit: u }, 0);
@@ -189,7 +210,7 @@ export function scoreFireAction(env: QueryEnv, side: SideId, action: Action, p: 
     case 'defFire': {
       const decl = action.decl as FireDeclaration;
       try {
-        value = infantrySeverity(env, side, action.type, decl);
+        value = infantryFireSeverity(env, side, action.type, decl);
       } catch {
         value = declApprox(env, side, action.type, decl);
       }
