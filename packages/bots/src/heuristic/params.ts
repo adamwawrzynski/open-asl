@@ -26,7 +26,11 @@ export const DEFAULT_PARAMS: HeuristicParams = {
   maxActionsPerPhase: 150,
 };
 
-/** Defaults with `over` applied on top; never mutates `DEFAULT_PARAMS`. */
+/**
+ * Defaults with `over` applied on top; never mutates `DEFAULT_PARAMS`. An override that is `undefined` or not a finite
+ * number is dropped (it would otherwise turn every score into NaN and silently change the parameter hash).
+ */
 export function mergeParams(over: Partial<HeuristicParams> = {}): HeuristicParams {
-  return { ...DEFAULT_PARAMS, ...over };
+  const kept = Object.entries(over).filter(([, v]) => typeof v === 'number' && Number.isFinite(v));
+  return { ...DEFAULT_PARAMS, ...Object.fromEntries(kept) };
 }
