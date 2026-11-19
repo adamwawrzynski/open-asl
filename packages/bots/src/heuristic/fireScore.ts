@@ -54,7 +54,7 @@ import type { FireAttackCtx, FireDeclaration, FireMode, IftResult, LocId, Ordnan
 import type { HeuristicParams } from './params';
 
 /** Probability of each 2d6 total, index = total. */
-const DR_PROB: readonly number[] = [0, 0, 1, 2, 3, 4, 5, 6, 5, 4, 3, 2, 1].map((n) => n / 36);
+export const DR_PROB: readonly number[] = [0, 0, 1, 2, 3, 4, 5, 6, 5, 4, 3, 2, 1].map((n) => n / 36);
 
 /** Mirrors `severity` in rules/src/sk1/fire.ts (KIA 5, K 4, NMC/MC 3, PTC 1); ignores the result's magnitude (`n`) by design. */
 function severity(r: IftResult): number {
@@ -106,7 +106,7 @@ export function expectedIftSeverity(env: QueryEnv, column: number | null, drm: n
 }
 
 /** Hex distance between a piece and a target Location; Infinity when either is off the map. */
-function distanceTo(env: QueryEnv, piece: PieceId | undefined, target: LocId): number {
+export function distanceTo(env: QueryEnv, piece: PieceId | undefined, target: LocId): number {
   const p = piece === undefined ? undefined : env.state.pieces[piece];
   const from = p ? hexOf(env.state, p) : null;
   if (from === null) return Infinity;
@@ -123,7 +123,7 @@ function approx(fp: number, dist: number): number {
 }
 
 /** FP of an ordnance weapon for the approximation: its IFT FP, else its HE column vs an Infantry target; 0 if unknown. */
-function ordnanceFp(env: QueryEnv, weapon: PieceId): number {
+export function ordnanceFp(env: QueryEnv, weapon: PieceId): number {
   try {
     const fp = weaponFp(env, weapon);
     if (fp > 0) return fp;
@@ -136,12 +136,12 @@ function ordnanceFp(env: QueryEnv, weapon: PieceId): number {
 }
 
 /** Whether the (redacted) view shows a "?" stand-in of the enemy in `loc`: a concealed stack the bot cannot identify. */
-function hasEnemyStandIn(env: QueryEnv, side: SideId, loc: LocId): boolean {
+export function hasEnemyStandIn(env: QueryEnv, side: SideId, loc: LocId): boolean {
   return Object.values(env.state.pieces).some((p) => p.side !== side && p.defId === UNKNOWN_DEF_ID && p.loc.kind === 'hex' && locOf(env.state, p) === loc);
 }
 
 /** Attack context for an infantry fire declaration, as the rules would build it when resolving the action. */
-function attackFor(env: QueryEnv, side: SideId, type: string, decl: FireDeclaration): FireAttackCtx {
+export function attackFor(env: QueryEnv, side: SideId, type: string, decl: FireDeclaration): FireAttackCtx {
   if (type === 'defFire') {
     const mode: FireMode = firstFireMode(env, decl);
     const ms = moveState(env);
