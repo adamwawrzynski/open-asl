@@ -1,13 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { newGame, scenarioById } from '@asl/content';
 import { exitVp, redactState, statics, vehicleExitVp } from '@asl/rules';
-import type { Action, Engine, GameState, PieceId, SideId } from '@asl/engine';
+import type { Action, Engine, GameState, HexId, PieceId, SideId } from '@asl/engine';
+import type { ScenarioDef, VictoryCondition } from '@asl/rules';
 import { heuristic2Bot, makeHeuristic2Bot, passBot, randomBot } from '../src';
 import type { BotRuntime } from '../src';
 import { newMemory } from '../src/heuristic2/context';
 import type { H2Context, H2Memory } from '../src/heuristic2/context';
 import { DEFAULT_PARAMS2 } from '../src/heuristic2/params';
-import { currentPlan } from '../src/heuristic2/plan';
+import { buildTurnPlan, currentPlan } from '../src/heuristic2/plan';
+import type { TurnPlan } from '../src/heuristic2/plan';
 import { advanceUntil, attackerOf, playMatch } from './harness';
 import type { MatchRecord } from './harness';
 
@@ -149,3 +151,98 @@ describe('plan refresh after a move', () => {
 function amOnMapTurn1(s: GameState): boolean {
   return s.turn === 1 && Object.values(s.pieces).some((p) => p.side === 'am' && p.loc.kind === 'hex');
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// buildTurnPlan: holders of Controlled hexes (plan.ts)
+
+/** The sk-s7 target hexes (stone buildings), the first ones by the card's order. */
+const S7_HEXES = (scenarioById('sk-s7')!.victory[0] as { of: { of: { hexes: HexId[] }[] }[] }).of[1]!.of[0]!.hexes;
+
+/**
+ * The am plan on sk-s7 (am MPh, Turn 1) with `victory` in place of the card's, the am stacks moved: stack i to
+ * `place[i]` (null: where it stands), and `controlled` hexes Controlled by am. Returns the plan and each moved stack's
+ * key by its new hex.
+ */
+async function positionPlan(victory: VictoryCondition[], place: (HexId | null)[], controlled: HexId[]): Promise<{ plan: TurnPlan; keyAt: Map<HexId, string> }> {
+  const sc: ScenarioDef = { ...scenarioById('sk-s7')!, victory };
+  const am = 'am';
+  const { engine, state } = await advanceUntil({ scenario: sc, seed: 'd0', until: (s) => s.phase === 'MPh' && s.attacker === am && amOnMapTurn1(s) });
+  const pieces = { ...state.pieces };
+  const byHex = new Map<HexId, PieceId[]>();
+  for (const id of Object.keys(pieces).sort()) {
+    const pc = pieces[id]!;
+    if (pc.side === am && pc.loc.kind === 'hex') byHex.set(pc.loc.hex, [...(byHex.get(pc.loc.hex) ?? []), id]);
+  }
+  const stacks = [...byHex.values()];
+  expect(stacks.length).toBeGreaterThanOrEqual(place.length);
+  const keyAt = new Map<HexId, string>();
+  place.forEach((to, i) => {
+    if (to === null) return;
+    for (const id of stacks[i]!) pieces[id] = { ...pieces[id]!, loc: { kind: 'hex', hex: to } };
+    keyAt.set(to, [...stacks[i]!].sort().join(','));
+  });
+  const ctl = (state.ext['sk1.control'] as { hexes: Record<HexId, SideId>; buildings: Record<string, SideId> } | undefined) ?? { hexes: {}, buildings: {} };
+  const hexes = { ...ctl.hexes };
+  for (const h of controlled) hexes[h] = am;
+  const s: GameState = { ...state, pieces, ext: { ...state.ext, 'sk1.control': { ...ctl, hexes } } };
+  const view = redactState(engine, s, am);
+  const ctx: H2Context = {
+    env: engine.env(view),
+    view,
+    side: am,
+    legal: engine.legalActions(s, am),
+    rand: () => 0,
+    p: DEFAULT_PARAMS2,
+    mem: newMemory(),
+    init: { scenario: sc, side: am, engine, seed: 'd0' },
+    hooks: {},
+  };
+  return { plan: buildTurnPlan(ctx), keyAt };
+}
+
+/** Target hexes with no ge piece in them (the am stacks are put there). */
+async function freeTargets(n: number): Promise<HexId[]> {
+  const sc = scenarioById('sk-s7')!;
+  const { state } = await advanceUntil({ scenario: sc, seed: 'd0', until: (s) => s.phase === 'MPh' && s.attacker === 'am' && amOnMapTurn1(s) });
+  const ge = new Set(Object.values(state.pieces).flatMap((p) => (p.side !== 'am' && p.loc.kind === 'hex' ? [p.loc.hex] : [])));
+  const out = S7_HEXES.filter((h) => !ge.has(h)).slice(0, n);
+  expect(out).toHaveLength(n);
+  return out;
+}
+
+const roleAt = (plan: TurnPlan, key: string) => plan.assignments.find((a) => a.stack.key === key)?.role;
+
+describe('buildTurnPlan: holders of Controlled hexes', () => {
+  const control = (atLeast: number): VictoryCondition[] => [{ kind: 'controlHexes', side: 'am', hexes: S7_HEXES, atLeast }];
+
+  it('releases the holders to MANEUVER when the free stacks cannot meet the demand', async () => {
+    const t = await freeTargets(5);
+    // Every moved stack on a Controlled hex, the 6th (if any) too: free = 0 < demand = 15 - 5.
+    const { plan, keyAt } = await positionPlan(control(15), t, t);
+    expect(plan.posture).toBeNull();
+    const roles = [...keyAt.values()].map((k) => roleAt(plan, k));
+    expect(roles).not.toContain('hold');
+    expect(roles).toContain('maneuver');
+  }, 120_000);
+
+  it('keeps them HOLD when the free stacks meet the demand', async () => {
+    const t = await freeTargets(14);
+    // Four stacks on Controlled hexes, the others where they stand; 14 Controlled: demand = 15 - 14 = 1 <= free.
+    const { plan, keyAt } = await positionPlan(control(15), t.slice(0, 4), t);
+    const free = plan.assignments.filter((a) => !t.includes(a.stack.hex) && !a.stack.offboard);
+    expect(free.length).toBeGreaterThanOrEqual(1);
+    for (const k of keyAt.values()) expect(roleAt(plan, k)).toBe('hold');
+  }, 120_000);
+
+  it('never releases a presence or vpTally holder', async () => {
+    const t = await freeTargets(5);
+    const conditions: VictoryCondition[][] = [
+      [{ kind: 'squadEquivalentsIn', side: 'am', hexes: S7_HEXES, atLeast: 30 }],
+      [{ kind: 'vpTally', side: 'am', vp: 100, sources: [{ kind: 'controlledHexes', hexes: S7_HEXES, vp: 1, label: 'hexes' }] }],
+    ];
+    for (const victory of conditions) {
+      const { plan, keyAt } = await positionPlan(victory, t, t);
+      for (const k of keyAt.values()) expect(roleAt(plan, k), `${victory[0]!.kind}`).toBe('hold');
+    }
+  }, 120_000);
+});

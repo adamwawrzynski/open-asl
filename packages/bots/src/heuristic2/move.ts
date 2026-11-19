@@ -373,7 +373,8 @@ function chooseAdvance(ctx: H2Context, plan: TurnPlan, legal: Action[]): Action 
   const done = new Set<PieceId>();
   for (const k of keys) {
     const units = k.split(',');
-    // A sub-group of a stack considered already (as a whole) advances only if the whole could not.
+    // Only the largest group of each stack is considered: a sub-group of a stack already considered (as a whole) is
+    // skipped, whether or not the whole advanced (a stack is never split by the Advance Phase).
     if (units.some((u) => done.has(u))) continue;
     units.forEach((u) => done.add(u));
     const acts = groups.get(k)!.slice().sort(byTo);
