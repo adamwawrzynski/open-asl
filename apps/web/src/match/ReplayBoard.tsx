@@ -36,21 +36,23 @@ function readStep(): number {
  * A finished (or open legacy) match played back step by step. One GameScreen stays mounted throughout, so the watcher's
  * zoom, scroll, rotation and panels survive every step. Stepping forward plays the step as it was played (dice, effects,
  * phase wheel); any other move (a scrub, a step back, a turn skipped) is a jump and shows its position at once.
+ * `los` is the line-of-sight mode the game was recorded under (left out: the app's default). `onQuit` replaces the default
+ * "back in history" when the board is only one view of a page.
  */
-export function ReplayBoard({ matchId, match, scenario, actions }: { matchId: string; match: MatchDoc; scenario: ScenarioDef; actions: Action[] }) {
+export function ReplayBoard({ matchId, match, scenario, actions, los, onQuit }: { matchId: string; match: MatchDoc; scenario: ScenarioDef; actions: Action[]; los?: 'grid' | 'pixel'; onQuit?: () => void }) {
   const navigate = useNavigate();
   // A finished match has its seed on the document (written back when it ended); the empty string never reaches a live one.
   const seed = match.seed ?? '';
   // The recording is replayed once; actions recorded later (a match still being played) carry it on.
-  const built = useRef<{ actions: Action[]; replay: Replay } | null>(null);
+  const built = useRef<{ actions: Action[]; replay: Replay; los: 'grid' | 'pixel' | undefined } | null>(null);
   const replay = useMemo(() => {
     const prev = built.current;
     const kept = prev ? prev.replay.frames.length - 1 : 0;
-    const same = prev && actions.length >= kept && (kept === 0 || JSON.stringify(actions[kept - 1]) === JSON.stringify(prev.actions[kept - 1]));
-    const next = prev && same ? extendReplay(prev.replay, actions) : buildReplay(scenario, seed, actions);
-    built.current = { actions, replay: next };
+    const same = prev && prev.los === los && actions.length >= kept && (kept === 0 || JSON.stringify(actions[kept - 1]) === JSON.stringify(prev.actions[kept - 1]));
+    const next = prev && same ? extendReplay(prev.replay, actions) : buildReplay(scenario, seed, actions, los ? { los } : {});
+    built.current = { actions, replay: next, los };
     return next;
-  }, [scenario, seed, actions]);
+  }, [scenario, seed, actions, los]);
   const last = replay.frames.length - 1;
   const marks = useMemo(() => turnMarks(replay.frames), [replay]);
 
@@ -160,7 +162,7 @@ export function ReplayBoard({ matchId, match, scenario, actions }: { matchId: st
 
   return (
     <>
-      <GameScreen scenario={scenario} players={seatNames(match)} session={session} matchId={undefined} viewKey={`watch.${matchId}`} onQuit={() => navigate(-1)} onResolvingChange={setBusy} />
+      <GameScreen scenario={scenario} players={seatNames(match)} session={session} matchId={undefined} viewKey={`watch.${matchId}`} onQuit={onQuit ?? (() => navigate(-1))} onResolvingChange={setBusy} />
       <div className="replay-controls" role="toolbar" aria-label="Replay">
         <div className="replay-head">
           <div className="replay-title">

@@ -21,6 +21,11 @@ describe('the bot arena address', () => {
     expect(arenaFromParams(new URLSearchParams('scenario=nope'))).toBeNull();
     expect(arenaFromParams(new URLSearchParams(''))).toBeNull();
     expect(arenaFromParams(new URLSearchParams('scenario=sk-s7&a=ghost'))!.bots).toEqual(['random', 'random']);
+    expect(arenaFromParams(new URLSearchParams('scenario=sk-s7&a=pass&b=random'))!.bots).toEqual(['pass', 'random']);
+    // A remote bot is restored from the saved addresses when the match starts: its id is kept so a missing one shows an error.
+    expect(arenaFromParams(new URLSearchParams('scenario=sk-s7&a=remote:rl1&b=remote:'))!.bots).toEqual(['remote:rl1', 'remote:']);
+    // Object.prototype members are not bots.
+    expect(arenaFromParams(new URLSearchParams('scenario=sk-s7&a=toString'))!.bots).toEqual(['random', 'random']);
   });
 });
 
@@ -75,15 +80,16 @@ describe('two computers on one game', () => {
 describe('the arena report', () => {
   it('is built from the seed and the bots’ actions, with a series per player turn and no replay of its own', async () => {
     const { newGame } = await import('@asl/content');
-    const { chooseBotAction, randomPolicy } = await import('../src/ai/bots');
+    const { decide, resolveBot } = await import('@asl/bots');
     const { buildArenaReport } = await import('../src/match/arenaReport');
     const setup = arenaFromParams(new URLSearchParams('scenario=sk-s7&seed=report-test&a=random&b=random'))!;
     const { engine, state: s0 } = newGame(setup.scenario, setup.seed);
     const actions = [];
+    const sessions = Object.fromEntries(await Promise.all(setup.scenario.sides.map(async (x) => [x.side, await resolveBot('random').start({ scenario: setup.scenario, side: x.side, engine, seed: setup.seed })] as const)));
     let state = s0;
     for (let i = 0; !state.result && i < 4000; i++) {
       const owner = engine.currentDecision(state)!.owner;
-      const action = chooseBotAction(engine, state, owner, randomPolicy, mulberry(i + 1))!;
+      const action = (await decide(engine, state, owner, sessions[owner]!, { rand: mulberry(i + 1) }))!;
       actions.push(action);
       state = engine.submit(state, action).state;
     }

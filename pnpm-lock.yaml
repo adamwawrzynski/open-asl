@@ -59,6 +59,9 @@ importers:
       '@asl/aar':
         specifier: workspace:*
         version: link:../../packages/aar
+      '@asl/bots':
+        specifier: workspace:*
+        version: link:../../packages/bots
       '@asl/content':
         specifier: workspace:*
         version: link:../../packages/content
@@ -71,6 +74,9 @@ importers:
       '@asl/rules':
         specifier: workspace:*
         version: link:../../packages/rules
+      fflate:
+        specifier: ^0.8.3
+        version: 0.8.3
       firebase:
         specifier: ^13.0.0
         version: 13.0.0

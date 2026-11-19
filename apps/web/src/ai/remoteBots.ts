@@ -1,0 +1,120 @@
+import { findBot, loadManifest, registerBot, registerManifestBots, remoteBot, type BotRuntime } from '@asl/bots';
+
+/** Where the player's remote bot addresses (single bots and bot lists) are remembered in this browser. */
+export const BOT_ENDPOINTS_KEY = 'asl.botEndpoints';
+/** The bot the player chose to play "The computer" (overrides the bot the match was created with). */
+export const COMPUTER_BOT_KEY = 'asl.computerBot';
+
+export interface StoredEndpoints {
+  endpoints: string[];
+  manifests: string[];
+}
+
+const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+
+export function readStoredEndpoints(): StoredEndpoints {
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(BOT_ENDPOINTS_KEY) ?? 'null');
+    if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
+      const r = raw as Record<string, unknown>;
+      return { endpoints: strings(r['endpoints']), manifests: strings(r['manifests']) };
+    }
+  } catch {
+    // Unavailable or corrupt storage: nothing is remembered.
+  }
+  return { endpoints: [], manifests: [] };
+}
+
+/** Remembers `url` (a bot address or a bot list address); a no-op in a browser that will not store. */
+export function rememberEndpoint(kind: keyof StoredEndpoints, url: string): void {
+  const stored = readStoredEndpoints();
+  if (stored[kind].includes(url)) return;
+  stored[kind].push(url);
+  try {
+    localStorage.setItem(BOT_ENDPOINTS_KEY, JSON.stringify(stored));
+  } catch {
+    // A private window: the address lasts this visit only.
+  }
+}
+
+export function readComputerBot(): string | null {
+  try {
+    return localStorage.getItem(COMPUTER_BOT_KEY) || null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeComputerBot(id: string): void {
+  try {
+    localStorage.setItem(COMPUTER_BOT_KEY, id);
+  } catch {
+    // A private window: the choice lasts this visit only.
+  }
+}
+
+// Connections made this page load, so that two seats (or a re-render) share one `/describe` call per address.
+const connected = new Map<string, Promise<BotRuntime[]>>();
+
+/** Connects a saved bot address and registers it. Concurrent and repeated calls share one attempt; a failure is retried next time. */
+function connect(key: string, make: () => Promise<BotRuntime[]>): Promise<BotRuntime[]> {
+  let p = connected.get(key);
+  if (!p) {
+    p = make();
+    connected.set(key, p);
+    p.catch(() => connected.delete(key));
+  }
+  return p;
+}
+
+/** Registers a bot the player just added, so a later `restoreRemoteBots` does not describe it again. */
+export function adoptRemoteBot(url: string, bot: BotRuntime): void {
+  registerBot(bot);
+  connected.set(`e:${url}`, Promise.resolve([bot]));
+}
+
+/** Connects a bot list and registers its bots; returns them with the entries that were skipped. */
+export async function connectManifest(url: string): Promise<{ bots: BotRuntime[]; warnings: string[] }> {
+  const entries = await loadManifest(url);
+  const bots = await registerManifestBots(entries);
+  connected.set(`m:${url}`, Promise.resolve(bots));
+  return { bots, warnings: [...entries.warnings, ...bots.warnings] };
+}
+
+/**
+ * Registers the remote bots saved in this browser (single addresses and bot lists). An address that cannot be
+ * reached is skipped with a console warning: whoever asks for that bot then finds it missing and shows an error.
+ */
+export async function restoreRemoteBots(): Promise<void> {
+  const { endpoints, manifests } = readStoredEndpoints();
+  await Promise.all([
+    ...endpoints.map((url) =>
+      connect(`e:${url}`, async () => {
+        const bot = await remoteBot(url);
+        registerBot(bot);
+        return [bot];
+      }).catch((e: unknown) => console.warn(`Saved bot ${url} is not available`, e)),
+    ),
+    ...manifests.map((url) =>
+      connect(`m:${url}`, async () => {
+        const entries = await loadManifest(url);
+        const bots = await registerManifestBots(entries);
+        for (const w of [...entries.warnings, ...bots.warnings]) console.warn(w);
+        return bots;
+      }).catch((e: unknown) => console.warn(`Saved bot list ${url} is not available`, e)),
+    ),
+  ]);
+}
+
+/** The bot to play with `id`, or null when it is a remote bot that is not registered (even after restoring the saved ones). */
+export async function findRemoteBot(id: string): Promise<BotRuntime | null> {
+  const known = findBot(id);
+  if (known) return known;
+  await restoreRemoteBots();
+  return findBot(id) ?? null;
+}
+
+/** Forgets this page load's connections (tests). */
+export function forgetRemoteBots(): void {
+  connected.clear();
+}

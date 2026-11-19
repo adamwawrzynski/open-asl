@@ -1,5 +1,5 @@
 import type { Action, Engine, GameState, LoggedEvent, SideId } from '@asl/engine';
-import { newSk1Game } from '@asl/content';
+import { newGame } from '@asl/content';
 import type { ScenarioDef } from '@asl/rules';
 
 /** The game after a number of recorded actions: its state and how much of the log it has. */
@@ -18,8 +18,13 @@ export interface Replay {
   error: string | null;
 }
 
-export function buildReplay(scenario: ScenarioDef, seed: string, actions: Action[]): Replay {
-  const g = newSk1Game(scenario, seed);
+/**
+ * Replay a recording from its scenario and seed. `los` is the line-of-sight mode the game was recorded under (the bot
+ * runner records `grid` by default, the app plays `pixel`): a game only replays under the mode it was played with.
+ * Left out, the app's default is used. The mode is built into the returned engine, so `extendReplay` needs no option.
+ */
+export function buildReplay(scenario: ScenarioDef, seed: string, actions: Action[], opts: { los?: 'grid' | 'pixel' } = {}): Replay {
+  const g = newGame(scenario, seed, opts);
   const log = [...g.events];
   const frames: ReplayFrame[] = [{ state: g.state, logLen: log.length }];
   return extendReplay({ engine: g.engine, frames, log, error: null }, actions);
