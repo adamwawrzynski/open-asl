@@ -348,15 +348,24 @@ export function buildTurnPlan(ctx: H2Context): TurnPlan {
   }
 
   // Stacks already on a goal hex the side holds (control / vpTally), in the area (presence) or in the building (together).
+  // Control stays with the side after its units leave (the rules keep it until the enemy takes it back), so a holder of a Controlled hex (control only) is
+  // released to MANEUVER while the stacks on no held hex cannot meet the demand: it sweeps on to the next hex
+  // (sk-s7: 15 hexes with four stacks). An area (presence) or building (together) must be occupied: always HOLD.
   const held = new Set<HexId>();
+  const controlled = new Set<HexId>();
   for (const leaf of active.leaves) {
-    if (leaf.verb === 'control' || leaf.verb === 'vpTally') {
+    if (leaf.verb === 'control') {
+      for (const t of leaf.targets) if (t.owner === side) for (const h of t.hexes) controlled.add(h);
+    } else if (leaf.verb === 'vpTally') {
       for (const t of leaf.targets) if (t.owner === side) for (const h of t.hexes) held.add(h);
     } else if (leaf.verb === 'presence' || leaf.verb === 'together') {
       for (const h of hexesOf(leaf)) held.add(h);
     }
   }
-  const heldGoalStacks = new Set(able.filter((s) => !s.offboard && held.has(s.hex)).map((s) => s.key));
+  const onMapAble = able.filter((s) => !s.offboard);
+  const free = onMapAble.filter((s) => !held.has(s.hex) && !controlled.has(s.hex)).length + (able.length - onMapAble.length);
+  const holdControlled = free >= demand;
+  const heldGoalStacks = new Set(onMapAble.filter((s) => held.has(s.hex) || (holdControlled && controlled.has(s.hex))).map((s) => s.key));
   const goalHexes = sortedUnique(active.leaves.flatMap(hexesOf));
   const dist = (a: HexId, b: HexId): number => hexDistance(env, a, b);
   const base = { stacks, paths, goalOf, demand, verb, heldGoalStacks, budget, dist };
