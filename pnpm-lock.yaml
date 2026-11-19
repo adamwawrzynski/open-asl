@@ -155,6 +155,18 @@ importers:
         specifier: workspace:*
         version: link:../rules
 
+  packages/bots:
+    dependencies:
+      '@asl/content':
+        specifier: workspace:*
+        version: link:../content
+      '@asl/engine':
+        specifier: workspace:*
+        version: link:../engine
+      '@asl/rules':
+        specifier: workspace:*
+        version: link:../rules
+
   packages/content:
     dependencies:
       '@asl/engine':
