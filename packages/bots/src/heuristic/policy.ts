@@ -47,7 +47,19 @@
  *    attacking force lost at the end of Turn 1).
  *  - Every objective held: `scoreMoveAction` gives `move.start` a score just below `endBelow`, so the stack stays;
  *    fire still scores above `endBelow` and is taken.
- *  - A scoring function that throws on a (redacted) view leaves that action unscored instead of failing the game.
+ *  - A scoring function that throws on a (redacted) view, or returns NaN or an infinite score, leaves that action
+ *    unscored instead of failing the game. (The only infinite score the policy itself uses is `-Infinity` for a step
+ *    back into a visited hex, applied before the scoring functions run.)
+ *  - Objectives come from `objectivesFor`, which turns "clear the enemy from this area" conditions into the hexes of
+ *    the visible enemy units in the area and falls back to the visible enemy units for sides whose conditions name no
+ *    hexes. Before that fix the sk-s7 attacker had distance 0 everywhere (its whole start area was "the objective")
+ *    and never moved.
+ *
+ * Known gaps, left for R2:
+ *  - Vehicles never move: `vmove.*` actions are unscored and fall through to the end action.
+ *  - Prep Fire versus movement: every unit with a positive fire score prep-fires, and a unit that fired in the PFPh may
+ *    not move in the MPh. In demo-armor the enemy is in LOS from the start, so the American infantry fires every turn
+ *    and never moves (and the vehicles cannot move at all, see above).
  */
 import { cubeDistance } from '@asl/engine';
 import type { Action, HexId, Piece, PieceId, QueryEnv, SideId } from '@asl/engine';
@@ -136,6 +148,11 @@ function startPieces(env: QueryEnv, a: Action): Piece[] {
   return units.map((u) => env.state.pieces[u]).filter((p): p is Piece => p !== undefined);
 }
 
+/** A score as it is, or null (unscored) when it is NaN or infinite, so a broken score can never win or poison a tie. */
+function finite(x: number): number | null {
+  return Number.isFinite(x) ? x : null;
+}
+
 /** End actions from the narrowest scope to the widest: end the move before the phase. */
 const END_ORDER = ['move.end', 'defPass', 'endPhase'];
 
@@ -175,11 +192,11 @@ export function createHeuristicPolicy(init: BotInit, params: HeuristicParams): (
       }
       if (a.type === 'move.step' && visited.has(hexOfLoc(a.to as string))) return -Infinity;
       const m = scoreMoveAction(env, side, a, params, objectives);
-      if (m !== null) return m;
+      if (m !== null) return finite(m);
       const f = scoreFireAction(env, side, a, params);
       if (f === null) return null;
-      if (a.type === 'fire.ordnance' || a.type === 'defFire.ordnance') return Math.min(f * ORDNANCE_SCALE, params.wFire * ORDNANCE_CAP);
-      return f;
+      if (a.type === 'fire.ordnance' || a.type === 'defFire.ordnance') return finite(Math.min(f * ORDNANCE_SCALE, params.wFire * ORDNANCE_CAP));
+      return finite(f);
     } catch {
       return null;
     }

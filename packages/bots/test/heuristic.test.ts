@@ -159,6 +159,54 @@ describe('heuristic bot: entering units', () => {
   }, 120_000);
 });
 
+/**
+ * Test-only random opponent that never turns a turret twice in a row: the plain random bot can spend the whole step cap
+ * on `vmove.turret` (free and always legal) in one Movement Phase, as in sk-s34 and sk-s36.
+ */
+const randomNoTurretLoop: BotRuntime = {
+  ...randomBot,
+  id: 'random-no-turret-loop',
+  start: async (init) => {
+    const inner = await randomBot.start(init);
+    let last = '';
+    return {
+      choose: async (req) => {
+        const legal = last === 'vmove.turret' && req.legal.some((a) => a.type !== 'vmove.turret') ? req.legal.filter((a) => a.type !== 'vmove.turret') : req.legal;
+        const a = await inner.choose({ ...req, legal });
+        last = a.type;
+        return a;
+      },
+      dispose: () => inner.dispose(),
+    };
+  },
+};
+
+describe('heuristic bot: objectives drive movement', () => {
+  it('sk-s7: the American attacker starts at least one move in Turn 1', async () => {
+    const sc = scenarioById('sk-s7')!;
+    const g = await play(sc, 'x1', { am: heuristicBot, ge: randomBot }, 'am');
+    const starts = g.watched.filter((w) => w.turn === 1 && w.action.type === 'move.start').length;
+    expect(starts).toBeGreaterThan(0);
+  }, 300_000);
+});
+
+describe('heuristic bot: vehicle scenarios against a random opponent without the turret loop', () => {
+  it.each(['sk-s34', 'sk-s36'])(
+    '%s: heuristic attacker vs random (no repeated vmove.turret) plays to a result',
+    async (id) => {
+      const sc = scenarioById(id)!;
+      const att = attackerOf(sc);
+      const bots: Record<SideId, BotRuntime> = {};
+      for (const s of sc.sides) bots[s.side] = s.side === att ? heuristicBot : randomNoTurretLoop;
+      const g = await play(sc, 'h1', bots);
+      console.log(`[a2] ${sc.id}: heuristic=${att} steps=${g.steps} winner=${g.result?.winner ?? 'none'} reason=${g.result?.reason ?? '-'}`);
+      expect(g.steps).toBeLessThan(STEP_CAP);
+      expect(g.result).toBeTruthy();
+    },
+    300_000,
+  );
+});
+
 describe('heuristic bot: full games', () => {
   // (a) + (b): every Starter Kit scenario (lma-4 and sk-s34 hide information) plays to a result.
   it.each(SK_SCENARIOS.map((s) => [s.id, s] as const))(
