@@ -3,7 +3,7 @@ import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import type { DocumentReference, Transaction } from 'firebase-admin/firestore';
 import type { Action } from '@asl/engine';
 import type { ScenarioDef } from '@asl/rules';
-import { COL, COMPUTER_NAME, COMPUTER_OPPONENTS, COMPUTER_UID, RANDOM_SIDE, XP, countsForBeta, eloUpdate, evaluateMedals, reachedOfficialProgress, type AarPlayer, type Competition, type MatchActionDoc, type MatchDoc, type MatchResult, type MatchVisibility, type Seat, type UserDoc } from '@asl/platform';
+import { COL, COMPUTER_NAME, COMPUTER_UID, computerSides, RANDOM_SIDE, XP, countsForBeta, eloUpdate, evaluateMedals, reachedOfficialProgress, type AarPlayer, type Competition, type MatchActionDoc, type MatchDoc, type MatchResult, type MatchVisibility, type Seat, type UserDoc } from '@asl/platform';
 import { firstDeadline, requirePace } from './lib/clock';
 import { db, FieldValue, now, stamp } from './lib/app';
 import { requireMember, requireString } from './lib/auth';
@@ -91,7 +91,7 @@ export const createMatch = onCall(async (req) => {
       // The computer plays only the Starter Kit until Chapter A is done.
       if (ruleset !== 'starter-kit') throw new HttpsError('failed-precondition', `${COMPUTER_NAME} cannot play Full ASL yet.`);
       const ai = side === RANDOM_SIDE ? undefined : otherSide(scenario, side);
-      if (!ai || !(COMPUTER_OPPONENTS[scenario.id] ?? []).includes(ai)) throw new HttpsError('failed-precondition', `${COMPUTER_NAME} cannot play that side of this scenario yet.`);
+      if (!ai || !computerSides(scenario).includes(ai)) throw new HttpsError('failed-precondition', `${COMPUTER_NAME} cannot play that side of this scenario yet.`);
       const seats = { [side]: seat(uid, me.data), [ai]: { uid: COMPUTER_UID, displayName: COMPUTER_NAME } };
       tx.set(ref, { ...base, mode, status: 'active', playerIds: [uid], seats, computer: { side: ai, bot: 'tactician' } });
       return;
