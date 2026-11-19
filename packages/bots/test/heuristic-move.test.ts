@@ -13,7 +13,11 @@ const sc = scenarioById('sk-s7')!;
 async function firstStepDecision() {
   const { engine, state: s0 } = newGame(sc, 's', { los: 'grid' });
   const sessions = new Map<SideId, Awaited<ReturnType<typeof randomBot.start>>>();
-  for (const s of sc.sides) sessions.set(s.side, await randomBot.start({ scenario: sc, side: s.side, engine, seed: 's' }));
+  const rands = new Map<SideId, () => number>();
+  for (const s of sc.sides) {
+    sessions.set(s.side, await randomBot.start({ scenario: sc, side: s.side, engine, seed: 's' }));
+    rands.set(s.side, rngFor('s', s.side, 'x'));
+  }
   let state = s0;
   for (let i = 0; i < 4000 && !state.result; i++) {
     const side = engine.currentDecision(state)!.owner;
@@ -22,7 +26,7 @@ async function firstStepDecision() {
       const env = engine.env(redactState(engine, state, side));
       return { engine, state, side, legal, env };
     }
-    const a = await decide(engine, state, side, sessions.get(side)!, { rand: rngFor('s', side, 'x') });
+    const a = await decide(engine, state, side, sessions.get(side)!, { rand: rands.get(side)! });
     state = engine.submit(state, a!).state;
   }
   throw new Error('no move.step decision reached');

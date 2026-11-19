@@ -4,7 +4,9 @@ import type { BotSession } from './types';
 
 /**
  * The action `side` plays next with `session`, or null when it is not that side's move, the game is over, or there
- * is nothing legal. The bot only sees `redactState(...)`; `legal` comes from the real state.
+ * is nothing legal. The bot only sees `redactState(...)`; `legal` comes from the real state. `opts.rand` defaults to
+ * `Math.random` (not reproducible): a caller that needs determinism passes `rngFor(...)`, one per (game, side) reused
+ * for every decision.
  */
 export async function decide(
   engine: Engine,

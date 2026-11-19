@@ -7,8 +7,6 @@ import { BOT_CHOICES, decide, findBot, heuristicBot, isEndAction, makeHeuristicB
 import type { BotChoose, BotRuntime, BotSession } from '../src';
 
 const STEP_CAP = 6000;
-/** A capped game counts as the opponent's loop when none of its last this-many actions was the heuristic's. */
-const OPPONENT_LOOP_TAIL = 2000;
 const SK_SCENARIOS = scenariosOfRuleset('starter-kit', PLAYABLE_SCENARIOS);
 
 interface Played {
@@ -34,10 +32,13 @@ function attackerOf(sc: ScenarioDef): SideId {
 async function play(sc: ScenarioDef, seed: string, bots: Record<SideId, BotRuntime>, watch?: SideId, views?: (side: SideId, view: GameState, real: GameState) => void): Promise<Played> {
   const { engine, state: s0 } = newGame(sc, seed, { los: 'grid' });
   const sessions = new Map<SideId, BotSession>();
+  // One RNG per (game, side), reused for every decision (a fresh one per decision repeats the same first values).
+  const rands = new Map<SideId, () => number>();
   for (const s of sc.sides) {
     const bot = bots[s.side]!;
     const inner = await bot.start({ scenario: sc, side: s.side, engine, seed });
     sessions.set(s.side, inner);
+    rands.set(s.side, rngFor(seed, s.side, bot.id));
   }
   let state = s0;
   const actions: Action[] = [];
@@ -51,7 +52,7 @@ async function play(sc: ScenarioDef, seed: string, bots: Record<SideId, BotRunti
       ? { choose: (req: BotChoose) => (views(side, req.view, real), session.choose(req)), dispose: () => session.dispose() }
       : session;
     const legal = engine.legalActions(state, side);
-    const a = await decide(engine, state, side, spy, { rand: rngFor(seed, side, bots[side]!.id) });
+    const a = await decide(engine, state, side, spy, { rand: rands.get(side)! });
     expect(a).not.toBeNull();
     const err = engine.validate(state, a!);
     if (err !== null) throw new Error(`${sc.id} step ${steps}: ${a!.type} by ${side} is illegal: ${err}`);
@@ -142,13 +143,17 @@ describe('heuristic bot: entering units', () => {
     const bots: Record<SideId, BotRuntime> = { br: heuristicBot, ge: randomBot };
     const { engine, state: s0 } = newGame(sc, 'h1', { los: 'grid' });
     const sessions = new Map<SideId, BotSession>();
-    for (const s of sc.sides) sessions.set(s.side, await bots[s.side]!.start({ scenario: sc, side: s.side, engine, seed: 'h1' }));
+    const rands = new Map<SideId, () => number>();
+    for (const s of sc.sides) {
+      sessions.set(s.side, await bots[s.side]!.start({ scenario: sc, side: s.side, engine, seed: 'h1' }));
+      rands.set(s.side, rngFor('h1', s.side, bots[s.side]!.id));
+    }
     let state = s0;
     let endedOff = 0;
     let entered = 0;
     for (let i = 0; i < 400 && !state.result && state.turn === 1; i++) {
       const side = engine.currentDecision(state)!.owner;
-      const a = (await decide(engine, state, side, sessions.get(side)!, { rand: rngFor('h1', side, bots[side]!.id) }))!;
+      const a = (await decide(engine, state, side, sessions.get(side)!, { rand: rands.get(side)! }))!;
       const ms = state.ext['sk1.move'] as { hex: string | null; off?: string } | undefined;
       if (side === 'br' && a.type === 'move.end' && ms && ms.hex === null) endedOff++;
       if (side === 'br' && a.type === 'move.step' && ms && ms.hex === null) entered++;
@@ -159,28 +164,6 @@ describe('heuristic bot: entering units', () => {
   }, 120_000);
 });
 
-/**
- * Test-only random opponent that never turns a turret twice in a row: the plain random bot can spend the whole step cap
- * on `vmove.turret` (free and always legal) in one Movement Phase, as in sk-s34 and sk-s36.
- */
-const randomNoTurretLoop: BotRuntime = {
-  ...randomBot,
-  id: 'random-no-turret-loop',
-  start: async (init) => {
-    const inner = await randomBot.start(init);
-    let last = '';
-    return {
-      choose: async (req) => {
-        const legal = last === 'vmove.turret' && req.legal.some((a) => a.type !== 'vmove.turret') ? req.legal.filter((a) => a.type !== 'vmove.turret') : req.legal;
-        const a = await inner.choose({ ...req, legal });
-        last = a.type;
-        return a;
-      },
-      dispose: () => inner.dispose(),
-    };
-  },
-};
-
 describe('heuristic bot: objectives drive movement', () => {
   it('sk-s7: the American attacker starts at least one move in Turn 1', async () => {
     const sc = scenarioById('sk-s7')!;
@@ -190,14 +173,28 @@ describe('heuristic bot: objectives drive movement', () => {
   }, 300_000);
 });
 
-describe('heuristic bot: vehicle scenarios against a random opponent without the turret loop', () => {
+describe('vehicle scenarios (sk-s34, sk-s36) play to a result', () => {
   it.each(['sk-s34', 'sk-s36'])(
-    '%s: heuristic attacker vs random (no repeated vmove.turret) plays to a result',
+    '%s: random vs random plays to a result',
+    async (id) => {
+      const sc = scenarioById(id)!;
+      const bots: Record<SideId, BotRuntime> = {};
+      for (const s of sc.sides) bots[s.side] = randomBot;
+      const g = await play(sc, 'h1', bots);
+      console.log(`[a2] ${sc.id}: random vs random steps=${g.steps} winner=${g.result?.winner ?? 'none'} reason=${g.result?.reason ?? '-'}`);
+      expect(g.steps).toBeLessThan(STEP_CAP);
+      expect(g.result).toBeTruthy();
+    },
+    300_000,
+  );
+
+  it.each(['sk-s34', 'sk-s36'])(
+    '%s: heuristic attacker vs random plays to a result',
     async (id) => {
       const sc = scenarioById(id)!;
       const att = attackerOf(sc);
       const bots: Record<SideId, BotRuntime> = {};
-      for (const s of sc.sides) bots[s.side] = s.side === att ? heuristicBot : randomNoTurretLoop;
+      for (const s of sc.sides) bots[s.side] = s.side === att ? heuristicBot : randomBot;
       const g = await play(sc, 'h1', bots);
       console.log(`[a2] ${sc.id}: heuristic=${att} steps=${g.steps} winner=${g.result?.winner ?? 'none'} reason=${g.result?.reason ?? '-'}`);
       expect(g.steps).toBeLessThan(STEP_CAP);
@@ -217,19 +214,11 @@ describe('heuristic bot: full games', () => {
       for (const s of sc.sides) bots[s.side] = s.side === att ? heuristicBot : randomBot;
       const g = await play(sc, 'h1', bots);
       const own = g.actions.filter((x) => x.side === att).length;
-      const tail = g.actions.slice(-OPPONENT_LOOP_TAIL);
-      const opponentLoop = g.result === null && tail.length === OPPONENT_LOOP_TAIL && tail.every((x) => x.side !== att);
-      const loopTypes = opponentLoop ? ` opponentLoop=[${[...new Set(tail.map((x) => x.type))].join(',')}]` : '';
-      console.log(`[a] ${sc.id}: heuristic=${att} steps=${g.steps} heuristicActions=${own} winner=${g.result?.winner ?? 'none'} reason=${g.result?.reason ?? '-'}${loopTypes}`);
-      // The heuristic itself never stalls a game: it plays far fewer actions than the cap.
+      console.log(`[a] ${sc.id}: heuristic=${att} steps=${g.steps} heuristicActions=${own} winner=${g.result?.winner ?? 'none'} reason=${g.result?.reason ?? '-'}`);
+      // The heuristic never stalls a game: it plays far fewer actions than the cap, and every game finishes.
       expect(own).toBeLessThan(STEP_CAP / 4);
-      // The game ends with a result, unless the random opponent alone burned the step cap at the end (it can turn a
-      // vehicle's turret forever in one Movement Phase: `vmove.turret` is free and always legal, seen in sk-s34 and
-      // sk-s36). That is a property of the random bot and the rules, not of the heuristic; the report lists it.
-      if (!opponentLoop) {
-        expect(g.steps).toBeLessThan(STEP_CAP);
-        expect(g.result).toBeTruthy();
-      }
+      expect(g.steps).toBeLessThan(STEP_CAP);
+      expect(g.result).toBeTruthy();
     },
     300_000,
   );
