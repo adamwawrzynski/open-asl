@@ -9,15 +9,14 @@
  *  5.  Loop cap (checked first after 0/0b): once this session has chosen `maxActionsPerPhase` non-end actions in the
  *      view's `turn|phase` pair, take the narrowest end action (`vmove.end` counts as an end action, see `isH2End`;
  *      with no end action legal the cap cannot apply and the decision goes on below).
- *  P.  Turn plan (`currentPlan`) and the Prep Fire gate: in the side's own PFPh every `fire` / `fire.ordnance` whose
- *      firing units (`decl.units`, the holders of `decl.sw`, or the holder of `shot.weapon`) include a unit that is
- *      not SUPPORT or HOLD in the plan is removed from `legal`; then `chooseVehicle`, `chooseMove`, `chooseFire` on
+ *  P.  Turn plan (`currentPlan`) and the Prep Fire gate: in the side's own PFPh every fire action (`GATED_FIRE_TYPES`)
+ *      whose units (`firingUnits`: firers, SW and weapon holders, directing leaders) include a unit that is not SUPPORT
+ *      or HOLD in the plan is removed from `legal`; then `chooseVehicle`, `chooseMove`, `chooseFire` on
  *      that `legal`, the first non-null wins.
  *  4.  Rally: `rally.rally`, `rally.selfRally`, `rally.dmRemove`, then the `rout.step` farthest from the nearest
  *      visible enemy unit.
  *  default: the narrowest end action, else the first legal action.
  */
-import { cubeDistance } from '@asl/engine';
 import type { Action, HexId, Piece, PieceId, QueryEnv, SideId } from '@asl/engine';
 import { hexOf, hexOfLoc, secretLengthParams, statics } from '@asl/rules';
 import type { BotChoose, BotInit } from '../types';
@@ -26,21 +25,13 @@ import type { H2Context, H2Hooks } from './context';
 import { chooseFire } from './fire';
 import { chooseMove } from './move';
 import type { Heuristic2Params } from './params';
-import { currentPlan } from './plan';
+import { currentPlan, hexDistance } from './plan';
 import type { TurnPlan } from './plan';
 import { chooseVehicle } from './vehicle';
 
 /** Rally actions in order of preference. */
 const RALLY_PREFERENCE = ['rally.rally', 'rally.selfRally', 'rally.dmRemove'];
 
-/** Distance between two hexes, off-board hexes included; Infinity if either is unknown. */
-function hexDistance(env: QueryEnv, a: HexId, b: HexId): number {
-  const { map } = statics(env);
-  const ha = map.hex(a) ?? map.offboardHex(a);
-  const hb = map.hex(b) ?? map.offboardHex(b);
-  if (!ha || !hb) return Infinity;
-  return cubeDistance(ha.cube, hb.cube);
-}
 
 /** A visible enemy unit on the map (stand-ins included; SW, guns and wrecks are not units). */
 function isEnemyUnit(env: QueryEnv, p: Piece, side: SideId): boolean {
@@ -89,31 +80,73 @@ function chooseLength(c: H2Context): Action | undefined {
   return c.legal.find((a) => a.type === 'length.choose' && a.option === pick);
 }
 
-/** The units whose fire `a` is: `decl.units` and the holders of `decl.sw` (fire), the holder of `shot.weapon` (ordnance). */
+/**
+ * Prep Fire Phase actions that mark the units taking part (they may not move afterwards), exhaustively: the rules'
+ * PFPh actions of the attacker are `fire`, `fire.ordnance`, `fire.pf` (Panzerfaust), `fire.kindle` and `fire.extinguish`
+ * (full-ASL Flame actions; TI). Defensive (`defFire*`, `reactionFire`) and Smoke actions are not PFPh actions.
+ */
+export const GATED_FIRE_TYPES: readonly string[] = ['fire', 'fire.ordnance', 'fire.pf', 'fire.kindle', 'fire.extinguish'];
+
+/**
+ * The units taking part in a gated fire action `a` (sorted, unique): firers and directing leaders alike, since the
+ * rules mark a director as having fired too.
+ *  - `fire`: `decl.units`, the holders of `decl.sw`, `decl.directors` / `decl.director`;
+ *  - `fire.ordnance`: the holder of `shot.weapon` (the vehicle itself for its main armament), `shot.director`;
+ *  - `fire.pf`: `pf.unit`, `pf.director`; `fire.kindle`: every attempt's `unit` and `director`;
+ *  - `fire.extinguish`: `units`, `director`.
+ */
 export function firingUnits(env: QueryEnv, a: Action): PieceId[] {
   const holder = (id: PieceId): PieceId => {
     const pc = env.state.pieces[id];
     return pc?.loc.kind === 'held' ? pc.loc.by : id;
   };
-  if (a.type === 'fire') {
-    const decl = a.decl as { units?: PieceId[]; sw?: PieceId[] } | undefined;
-    return [...(decl?.units ?? []), ...(decl?.sw ?? []).map(holder)];
+  const out: PieceId[] = [];
+  const add = (id: unknown) => {
+    if (typeof id === 'string') out.push(id);
+  };
+  switch (a.type) {
+    case 'fire': {
+      const decl = a.decl as { units?: PieceId[]; sw?: PieceId[]; directors?: PieceId[]; director?: PieceId } | undefined;
+      (decl?.units ?? []).forEach(add);
+      (decl?.sw ?? []).forEach((w) => add(holder(w)));
+      (decl?.directors ?? []).forEach(add);
+      add(decl?.director);
+      break;
+    }
+    case 'fire.ordnance': {
+      const shot = a.shot as { weapon?: PieceId; director?: PieceId } | undefined;
+      if (shot?.weapon !== undefined) add(holder(shot.weapon));
+      add(shot?.director);
+      break;
+    }
+    case 'fire.pf': {
+      const pf = a.pf as { unit?: PieceId; director?: PieceId } | undefined;
+      add(pf?.unit);
+      add(pf?.director);
+      break;
+    }
+    case 'fire.kindle':
+      for (const at of (a.attempts as { unit?: PieceId; director?: PieceId }[] | undefined) ?? []) {
+        add(at.unit);
+        add(at.director);
+      }
+      break;
+    case 'fire.extinguish':
+      ((a.units as PieceId[] | undefined) ?? []).forEach(add);
+      add(a.director);
+      break;
   }
-  if (a.type === 'fire.ordnance') {
-    const shot = a.shot as { weapon?: PieceId } | undefined;
-    return shot?.weapon !== undefined ? [holder(shot.weapon)] : [];
-  }
-  return [];
+  return [...new Set(out)].sort();
 }
 
 /**
- * The Prep Fire gate: `legal` without the `fire` / `fire.ordnance` actions any of whose firing units is not SUPPORT or
- * HOLD in `plan` (a unit the plan does not know counts as neither). Root cause B of the diagnosis: a unit that prep
+ * The Prep Fire gate: `legal` without the `GATED_FIRE_TYPES` actions any of whose units (`firingUnits`) is not SUPPORT
+ * or HOLD in `plan` (a unit the plan does not know counts as neither). Root cause B of the diagnosis: a unit that prep
  * fires cannot move, so only the fire base may prep fire.
  */
 export function pfphGate(env: QueryEnv, plan: TurnPlan, legal: Action[]): Action[] {
   return legal.filter((a) => {
-    if (a.type !== 'fire' && a.type !== 'fire.ordnance') return true;
+    if (!GATED_FIRE_TYPES.includes(a.type)) return true;
     return firingUnits(env, a).every((u) => {
       const r = plan.byUnit.get(u)?.role;
       return r === 'support' || r === 'hold';

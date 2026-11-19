@@ -20,10 +20,12 @@ export interface H2Memory {
   prevChosen: Set<string>;
   /** Where the own units were when `plan` was built or last refreshed (a change marks a completed move). */
   planSig: string;
+  /** Goal hexes of the leaves with a static verb, by `${plan key}|${leaf id}` (see `STATIC_GOAL_VERBS` in plan.ts). */
+  staticGoalHexes: Map<string, HexId[]>;
 }
 
 export function newMemory(): H2Memory {
-  return { counts: new Map(), moveKey: '', visited: new Set(), turretChanges: new Map(), plan: null, prevChosen: new Set(), planSig: '' };
+  return { counts: new Map(), moveKey: '', visited: new Set(), turretChanges: new Map(), plan: null, prevChosen: new Set(), planSig: '', staticGoalHexes: new Map() };
 }
 
 /** Hooks for tests and diagnostics. */

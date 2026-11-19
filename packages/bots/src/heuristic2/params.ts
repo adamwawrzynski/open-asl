@@ -24,6 +24,15 @@ export interface Heuristic2Params {
   pManeuverSurplus: number;
   /** Smallest share of the force (by fire power) kept as support. */
   pMinSupportShare: number;
+  /**
+   * Demand (stacks) of an active branch whose leaves all need no bodies (`afv`, `killCvp`, `losFp`, `fallback`) but give
+   * goal hexes: with 0 nobody would move and every SUPPORT stack would prep fire away its movement.
+   */
+  pMinDemand: number;
+  /** A stack sees a blocker within this many times its normal range (with a clear LOS). */
+  pBlockerRangeFactor: number;
+  /** Normal range assumed for a vehicle stack's machine guns when looking for blockers. */
+  pVehicleRange: number;
   /** Number of spare targets a support stack keeps before it is released to maneuver. */
   pSpareTargets: number;
   /** A goal branch is replaced only when another is better by this margin (hysteresis). */
@@ -98,6 +107,9 @@ export const DEFAULT_PARAMS2: Heuristic2Params = {
   maxActionsPerPhase: 150,
   pManeuverSurplus: 1.5,
   pMinSupportShare: 0.25,
+  pMinDemand: 1,
+  pBlockerRangeFactor: 2,
+  pVehicleRange: 6,
   pSpareTargets: 1,
   pSwitchMargin: 0.2,
   pCounterattackRatio: 1.5,

@@ -6,7 +6,7 @@ import type { HexId, PieceId, QueryEnv, SideId } from '@asl/engine';
 import { statics } from '@asl/rules';
 import type { Heuristic2Params } from './params';
 import { enemyStacks } from './threat';
-import type { ThreatMap } from './threat';
+import type { EnemyStack, ThreatMap } from './threat';
 
 /** MF a stack has per turn: the smallest `unit.mf` of its units (0 for no units). */
 export function mfPerTurn(env: QueryEnv, units: PieceId[]): number {
@@ -20,6 +20,11 @@ export interface PathQuery {
   from: HexId;
   goals: HexId[];
   threat: ThreatMap;
+  /**
+   * The enemy stacks of the view, when the caller already has them (one `enemyStacks` per decision, shared with the
+   * threat map); computed here when absent.
+   */
+  enemies?: readonly EnemyStack[];
 }
 
 export interface PathResult {
@@ -110,7 +115,7 @@ export function findPath(env: QueryEnv, side: SideId, q: PathQuery, p: Heuristic
   // A stack that cannot move at all (no MF) never gets anywhere else.
   if (perTurn <= 0) return UNREACHABLE;
 
-  const blocked = new Set(enemyStacks(env, side, p).map((s) => s.hex));
+  const blocked = new Set((q.enemies ?? enemyStacks(env, side, p)).map((s) => s.hex));
   const edgeMf = (from: HexId, to: HexId): number => {
     let worst = 0;
     for (const u of q.units) {

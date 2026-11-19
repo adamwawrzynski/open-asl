@@ -16,7 +16,7 @@ import type { PathResult } from './path';
 import { assignRoles, ownStacks, stackHexOf } from './roles';
 import type { Assignment, StackInfo } from './roles';
 import { buildThreatMap, enemyStacks } from './threat';
-import type { ThreatMap } from './threat';
+import type { EnemyStack, ThreatMap } from './threat';
 import { turnBudget, vetoPenalty } from './turns';
 import type { TurnBudget } from './turns';
 import { buildGoalTree, selectActive } from './vc';
@@ -46,8 +46,12 @@ export interface TurnPlan {
 
 /** Range within which a hex counts as a `losFp` firing position. */
 const LOS_FP_RANGE = 6;
-/** Normal range assumed for a vehicle's machine guns. */
-const VEHICLE_RANGE = 6;
+
+/**
+ * Verbs whose goal hexes depend only on the map and the scenario (not on who holds what or where the enemy is): they are
+ * worked out once per plan, even across the refreshes after each move (`losFp` scans the map with LOS traces).
+ */
+const STATIC_GOAL_VERBS: ReadonlySet<GoalVerb> = new Set(['losFp', 'exit', 'presence']);
 
 const sortedUnique = (hs: Iterable<HexId>): HexId[] => [...new Set(hs)].sort();
 
@@ -112,8 +116,8 @@ function togetherHexes(env: QueryEnv, side: SideId, leaf: Goal): HexId[] {
 }
 
 /** Hexes of the visible enemy units and "?" stand-ins on the map. */
-function enemyHexes(env: QueryEnv, side: SideId, p: Heuristic2Params): HexId[] {
-  return enemyStacks(env, side, p).map((s) => s.hex);
+function enemyHexes(env: QueryEnv, side: SideId, p: Heuristic2Params, enemies?: readonly EnemyStack[]): HexId[] {
+  return (enemies ?? enemyStacks(env, side, p)).map((s) => s.hex);
 }
 
 /**
@@ -194,9 +198,9 @@ export function demandFor(env: QueryEnv, leaf: Goal): number {
   }
 }
 
-/** Longest normal range of a stack's units and SW (a vehicle: `VEHICLE_RANGE`). */
-function stackRange(env: QueryEnv, s: StackInfo): number {
-  if (s.vehicle !== null) return VEHICLE_RANGE;
+/** Longest normal range of a stack's units and SW (a vehicle: `pVehicleRange`). */
+function stackRange(env: QueryEnv, s: StackInfo, p: Heuristic2Params): number {
+  if (s.vehicle !== null) return p.pVehicleRange;
   const { counters } = statics(env);
   const units = new Set(s.units);
   let r = 0;
@@ -211,8 +215,8 @@ function stackRange(env: QueryEnv, s: StackInfo): number {
 }
 
 /** Sorted hexes of the enemy stacks that fire at a hex of a MANEUVER path or hold one of `goalHexes`. */
-function blockersOf(env: QueryEnv, side: SideId, p: Heuristic2Params, threat: ThreatMap, assignments: Assignment[], goalHexes: HexId[]): HexId[] {
-  const enemy = new Set(enemyHexes(env, side, p));
+function blockersOf(env: QueryEnv, side: SideId, p: Heuristic2Params, enemies: readonly EnemyStack[], threat: ThreatMap, assignments: Assignment[], goalHexes: HexId[]): HexId[] {
+  const enemy = new Set(enemyHexes(env, side, p, enemies));
   const goals = new Set(goalHexes);
   const out = new Set<HexId>();
   for (const h of enemy) if (goals.has(h)) out.add(h);
@@ -253,7 +257,9 @@ export function buildTurnPlan(ctx: H2Context): TurnPlan {
   const tree = buildGoalTree(env, side);
   const opp = opponentOf(env, side);
   const opponent: GoalTree = opp !== undefined ? buildGoalTree(env, opp) : { side: '', offensive: false, roots: [], vetoes: [] };
-  const threat = buildThreatMap(env, side, p);
+  // One enemyStacks and one ThreatMap per build, shared by every path.
+  const enemies = enemyStacks(env, side, p);
+  const threat = buildThreatMap(env, side, p, enemies);
   const penalty = vetoPenalty(tree, p);
   const stacks = ownStacks(env, side);
 
@@ -277,11 +283,12 @@ export function buildTurnPlan(ctx: H2Context): TurnPlan {
 
   const hexMemo = new Map<string, HexId[]>();
   const hexesOf = (leaf: Goal): HexId[] => {
-    let hs = hexMemo.get(leaf.id);
+    let hs = hexMemo.get(leaf.id) ?? ctx.mem.staticGoalHexes.get(`${key}|${leaf.id}`);
     if (!hs) {
       hs = goalHexesFor(env, side, leaf, p);
-      hexMemo.set(leaf.id, hs);
+      if (STATIC_GOAL_VERBS.has(leaf.verb)) ctx.mem.staticGoalHexes.set(`${key}|${leaf.id}`, hs);
     }
+    hexMemo.set(leaf.id, hs);
     return hs;
   };
   const pathMemo = new Map<string, PathResult>();
@@ -289,7 +296,7 @@ export function buildTurnPlan(ctx: H2Context): TurnPlan {
     const k = `${s.key}|${leaf.id}`;
     let r = pathMemo.get(k);
     if (!r) {
-      r = findPath(env, side, { units: s.units, from: s.hex, goals: hexesOf(leaf), threat }, p);
+      r = findPath(env, side, { units: s.units, from: s.hex, goals: hexesOf(leaf), threat, enemies }, p);
       pathMemo.set(k, r);
     }
     return r;
@@ -312,11 +319,11 @@ export function buildTurnPlan(ctx: H2Context): TurnPlan {
   const demands = active.leaves.map((l) => demandFor(env, l));
   const needy = active.leaves.filter((_, i) => demands[i]! > 0);
   const pool = needy.length > 0 ? needy : active.leaves;
-  // A branch whose leaves need no bodies (`afv`, `killCvp`, `losFp`, `fallback`) but give hexes to go to still sends
-  // one stack's worth (× pManeuverSurplus) forward; with demand 0 every stack would stay put as SUPPORT or RESERVE and
-  // the SUPPORT stacks would prep fire away their movement (root cause B), e.g. demo-armor's infantry.
+  // Rule: if every active leaf has demand 0 but some leaf has goal hexes, demand = pMinDemand. Such a branch (`afv`,
+  // `killCvp`, `losFp`, `fallback`) would otherwise leave every stack SUPPORT or RESERVE, and the SUPPORT stacks would
+  // prep fire away their movement (root cause B), e.g. demo-armor's infantry.
   const rawDemand = demands.reduce((a, b) => a + b, 0);
-  const demand = rawDemand > 0 ? rawDemand : active.leaves.some((l) => hexesOf(l).length > 0) ? 1 : 0;
+  const demand = rawDemand > 0 ? rawDemand : active.leaves.some((l) => hexesOf(l).length > 0) ? p.pMinDemand : 0;
   let verb: GoalVerb = active.leaves[0]?.verb ?? 'fallback';
   let most = 0;
   active.leaves.forEach((l, i) => {
@@ -356,13 +363,13 @@ export function buildTurnPlan(ctx: H2Context): TurnPlan {
 
   // First pass without blockers: the MANEUVER paths whose threat sources are the blockers.
   const first = assignRoles({ ...base, blockerLos: new Map() }, p);
-  const pre = blockersOf(env, side, p, threat, first, goalHexes);
+  const pre = blockersOf(env, side, p, enemies, threat, first, goalHexes);
   const blockerLos = new Map<string, HexId[]>();
   if (pre.length > 0) {
     const map = statics(env).map;
     for (const s of able) {
       if (s.offboard || s.fp <= 0 || !map.hex(s.hex)) continue;
-      const reach = 2 * stackRange(env, s);
+      const reach = p.pBlockerRangeFactor * stackRange(env, s, p);
       const seen = pre.filter((b) => map.distance(s.hex, b) <= reach && losClear(env, s.hex, b));
       if (seen.length > 0) blockerLos.set(s.key, seen);
     }
@@ -378,7 +385,7 @@ export function buildTurnPlan(ctx: H2Context): TurnPlan {
     assignments,
     byUnit: byUnitOf(assignments),
     goalHexes,
-    blockers: blockersOf(env, side, p, threat, assignments, goalHexes),
+    blockers: blockersOf(env, side, p, enemies, threat, assignments, goalHexes),
     penalty,
     posture: null,
   };
@@ -416,13 +423,25 @@ function unmoved(ctx: H2Context, s: StackInfo): boolean {
  */
 function refreshPaths(ctx: H2Context, plan: TurnPlan): TurnPlan {
   const { env, side, p } = ctx;
-  const threat = buildThreatMap(env, side, p);
+  const enemies = enemyStacks(env, side, p);
+  const threat = buildThreatMap(env, side, p, enemies);
   const leaves = new Map(plan.active.leaves.map((l) => [l.id, l]));
+  // Goal hexes once per leaf in this refresh; those of a static verb (map geometry only) once per plan.
+  const hexMemo = new Map<string, HexId[]>();
+  const hexesOf = (leaf: Goal): HexId[] => {
+    let hs = hexMemo.get(leaf.id) ?? ctx.mem.staticGoalHexes.get(`${plan.key}|${leaf.id}`);
+    if (!hs) {
+      hs = goalHexesFor(env, side, leaf, p);
+      if (STATIC_GOAL_VERBS.has(leaf.verb)) ctx.mem.staticGoalHexes.set(`${plan.key}|${leaf.id}`, hs);
+    }
+    hexMemo.set(leaf.id, hs);
+    return hs;
+  };
   const assignments = plan.assignments.map((a): Assignment => {
     if (a.role !== 'maneuver' || !unmoved(ctx, a.stack)) return a;
     const leaf = a.goalId !== null ? leaves.get(a.goalId) : undefined;
-    const goals = leaf ? goalHexesFor(env, side, leaf, p) : [];
-    const path = findPath(env, side, { units: a.stack.units, from: a.stack.hex, goals, threat }, p);
+    const goals = leaf ? hexesOf(leaf) : [];
+    const path = findPath(env, side, { units: a.stack.units, from: a.stack.hex, goals, threat, enemies }, p);
     if (path.reachable && Number.isFinite(path.turnsNeeded)) return { ...a, goalHex: path.goal, path };
     return { ...a, role: 'reserve', path: null };
   });
@@ -439,7 +458,7 @@ function refreshPaths(ctx: H2Context, plan: TurnPlan): TurnPlan {
     threat,
     assignments: fixed,
     byUnit: byUnitOf(fixed),
-    blockers: blockersOf(env, side, p, threat, fixed, plan.goalHexes),
+    blockers: blockersOf(env, side, p, enemies, threat, fixed, plan.goalHexes),
   };
 }
 
@@ -466,6 +485,7 @@ export function currentPlan(ctx: H2Context): TurnPlan {
   const key = `${ctx.view.turn}|${ctx.view.attacker}`;
   let plan = mem.plan;
   if (!plan || plan.key !== key || (!moving(ctx) && hasUnknownStack(ctx, plan))) {
+    if (!plan || plan.key !== key) mem.staticGoalHexes.clear();
     plan = buildTurnPlan(ctx);
     mem.plan = plan;
     if (plan.posture === null) mem.prevChosen = new Set(plan.active.chosen);

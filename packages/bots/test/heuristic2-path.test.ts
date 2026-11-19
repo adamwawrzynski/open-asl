@@ -194,6 +194,13 @@ describe('path planner: sk-s7', () => {
     const detour = findPath(env, 'am', { units, from, goals: [goal], threat: buildThreatMap(env, 'am', flatP) }, flatP);
     expect(detour.mf).toBeGreaterThanOrEqual(control.mf);
     expect(detour.hexes).not.toEqual(control.hexes);
+    // Shared enemy stacks (`q.enemies`): the same stacks give the same path; without E's stack E is no longer blocked.
+    const all = enemyStacks(env, 'am', flatP);
+    const flatThreat = buildThreatMap(env, 'am', flatP, all);
+    expect(findPath(env, 'am', { units, from, goals: [goal], threat: flatThreat, enemies: all }, flatP)).toEqual(detour);
+    const without = findPath(env, 'am', { units, from, goals: [goal], threat: flatThreat, enemies: all.filter((s) => s.hex !== E) }, flatP);
+    expect(without.reachable).toBe(true);
+    expect(without.hexes).toContain(E);
     // An enemy hex is enterable when it is the goal.
     const into = findPath(env, 'am', { units, from, goals: [E], threat: buildThreatMap(env, 'am', flatP) }, flatP);
     expect(into.reachable).toBe(true);

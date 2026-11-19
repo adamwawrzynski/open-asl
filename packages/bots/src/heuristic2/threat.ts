@@ -78,9 +78,9 @@ export interface ThreatMap {
  * `fp' = fp` within `range`, `fp / 2` within twice the range and nothing beyond; `factor` is `pSuppressedThreatFactor`
  * for a suppressed stack, else 1. Only stacks with a clear LOS to `h` count.
  */
-export function buildThreatMap(env: QueryEnv, side: SideId, p: Heuristic2Params): ThreatMap {
+export function buildThreatMap(env: QueryEnv, side: SideId, p: Heuristic2Params, enemies?: readonly EnemyStack[]): ThreatMap {
   const map = statics(env).map;
-  const stacks = enemyStacks(env, side, p);
+  const stacks = enemies ?? enemyStacks(env, side, p);
   const los = new Map<string, boolean>();
   const clear = (from: HexId, to: HexId): boolean => {
     if (from === to) return true;

@@ -29,6 +29,12 @@ describe('mergeParams2', () => {
     expect(mergeParams2({ vehiclesEnter: false }).vehiclesEnter).toBe(false);
     expect(DEFAULT_PARAMS2.wFire).toBe(1);
     expect(DEFAULT_PARAMS2.useCcAdvance).toBe(true);
+    // Plan tunables (Task 5): the demand floor, the blocker reach and the vehicle range.
+    expect(DEFAULT_PARAMS2.pMinDemand).toBe(1);
+    expect(DEFAULT_PARAMS2.pBlockerRangeFactor).toBe(2);
+    expect(DEFAULT_PARAMS2.pVehicleRange).toBe(6);
+    expect(mergeParams2({ pMinDemand: 2 }).pMinDemand).toBe(2);
+    expect(Object.keys(DEFAULT_PARAMS2)).toHaveLength(41);
   });
 });
 
@@ -40,6 +46,9 @@ describe('registry', () => {
     expect(heuristic2Bot.version).toBe('2.0');
     expect(heuristic2Bot.describe().params).toEqual(DEFAULT_PARAMS2);
     expect(makeHeuristic2Bot({ wFire: 2 }).describe().paramsHash).not.toBe(heuristic2Bot.describe().paramsHash);
+    for (const over of [{ pMinDemand: 2 }, { pBlockerRangeFactor: 1 }, { pVehicleRange: 4 }]) {
+      expect(makeHeuristic2Bot(over).describe().paramsHash).not.toBe(heuristic2Bot.describe().paramsHash);
+    }
   });
 });
 
