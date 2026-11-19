@@ -69,7 +69,7 @@ export function enemyStacks(env: QueryEnv, side: SideId, p: Heuristic2Params): E
 export interface ThreatMap {
   /** Expected IFT severity (0..5, summed over the enemy stacks) of the fire a unit in `hex` draws. */
   at(hex: HexId): number;
-  /** The enemy stack hexes that can fire at `hex` (clear LOS, within twice their range). */
+  /** The enemy stack hexes that fire at `hex`: clear LOS and within TWICE their range (half FP beyond one range), not only within range. */
   sources(hex: HexId): HexId[];
 }
 

@@ -31,7 +31,10 @@ export interface PathResult {
   mf: number;
   /** MF plus the weighted threat of every hex entered. */
   cost: number;
-  /** `ceil(mf / mfPerTurn)`; 0 at a goal. */
+  /**
+   * `ceil(mf / mfPerTurn)`; 0 at a goal. A LOWER bound on the turns the walk takes: an MF remainder that cannot pay
+   * for the next hex is wasted at a turn boundary, so the real walk may need more turns.
+   */
   turnsNeeded: number;
 }
 
@@ -101,9 +104,11 @@ export function findPath(env: QueryEnv, side: SideId, q: PathQuery, p: Heuristic
     const hexes: HexId[] = [];
     for (let h: HexId | null | undefined = hex; h !== null && h !== undefined; h = prev.get(h)) hexes.push(h);
     hexes.reverse();
-    return { reachable: true, goal: hex, hexes, mf, cost, turnsNeeded: mf <= 0 ? 0 : perTurn > 0 ? Math.ceil(mf / perTurn) : Infinity };
+    return { reachable: true, goal: hex, hexes, mf, cost, turnsNeeded: mf <= 0 ? 0 : Math.ceil(mf / perTurn) };
   };
   if (!offboard && goals.has(q.from)) return finish(q.from, 0, 0);
+  // A stack that cannot move at all (no MF) never gets anywhere else.
+  if (perTurn <= 0) return UNREACHABLE;
 
   const blocked = new Set(enemyStacks(env, side, p).map((s) => s.hex));
   const edgeMf = (from: HexId, to: HexId): number => {
@@ -116,7 +121,7 @@ export function findPath(env: QueryEnv, side: SideId, q: PathQuery, p: Heuristic
       if (!Number.isFinite(c)) return Infinity;
       worst = Math.max(worst, c);
     }
-    return perTurn > 0 ? Math.min(worst, perTurn) : worst;
+    return Math.min(worst, perTurn);
   };
 
   const best = new Map<HexId, number>([[q.from, 0]]);
@@ -127,7 +132,7 @@ export function findPath(env: QueryEnv, side: SideId, q: PathQuery, p: Heuristic
   for (let e = heap.pop(); e !== undefined; e = heap.pop()) {
     if (done.has(e.hex)) continue;
     done.add(e.hex);
-    if (goals.has(e.hex) && !(e.hex === q.from && !offboard)) return finish(e.hex, mfAt.get(e.hex)!, e.cost);
+    if (goals.has(e.hex)) return finish(e.hex, mfAt.get(e.hex)!, e.cost);
     const next = offboard && e.hex === q.from ? map.offboardNeighbors(e.hex).onboard : map.neighbors(e.hex);
     for (const to of next) {
       if (done.has(to) || !map.hex(to)) continue;
@@ -137,7 +142,8 @@ export function findPath(env: QueryEnv, side: SideId, q: PathQuery, p: Heuristic
       if (!Number.isFinite(mf)) continue;
       const cost = e.cost + mf + p.wPathExposure * q.threat.at(to);
       const old = best.get(to);
-      // Equal costs keep the first label found; expansion order is hex id order, so the result is deterministic.
+      // Equal costs keep the first label found: hexes pop in (cost, hex id) order and neighbours come in the map's fixed
+      // order, so the result is deterministic.
       if (old === undefined || cost < old) {
         best.set(to, cost);
         mfAt.set(to, mfAt.get(e.hex)! + mf);
