@@ -28,6 +28,9 @@ export const BOT_POLICIES: Record<string, BotPolicy> = {
   tactician: randomPolicy,
 };
 
+/** The bots a player can pick by name (the `tactician` id is an alias older matches carry, not a choice). */
+export const BOT_CHOICES: { id: string; name: string }[] = [{ id: 'random', name: 'Random legal moves' }];
+
 /** What a match with this bot id plays: unknown ids fall back to the random bot rather than leaving the seat dead. */
 export function policyFor(bot: string): BotPolicy {
   return BOT_POLICIES[bot] ?? randomPolicy;

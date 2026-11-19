@@ -1,0 +1,73 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act as reactAct, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { scenarioById } from '@asl/content';
+import { arenaFromParams, arenaPath } from '../src/match/arenaSetup';
+import { useLocalGame, type Session } from '../src/game/session';
+import { useComputerOpponent } from '../src/ai';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+describe('the bot arena address', () => {
+  it('names a Starter Kit scenario, a seed and a bot for each side', () => {
+    const setup = arenaFromParams(new URLSearchParams('scenario=sk-s7&seed=abc&a=random&b=random'))!;
+    expect(setup.scenario.id).toBe('sk-s7');
+    expect(setup.seed).toBe('abc');
+    expect(arenaFromParams(new URL(`http://x${arenaPath(setup)}`).searchParams)?.seed).toBe('abc');
+  });
+
+  it('falls back to the picker for an unknown scenario, and to the random bot for an unknown bot', () => {
+    expect(arenaFromParams(new URLSearchParams('scenario=nope'))).toBeNull();
+    expect(arenaFromParams(new URLSearchParams(''))).toBeNull();
+    expect(arenaFromParams(new URLSearchParams('scenario=sk-s7&a=ghost'))!.bots).toEqual(['random', 'random']);
+  });
+});
+
+const scenario = scenarioById('sk-s7')!;
+let session: Session | null = null;
+function Both({ paused }: { paused: boolean }) {
+  const s = useLocalGame(scenario, 'arena-test');
+  session = s;
+  const [a, b] = scenario.sides.map((x) => x.side) as [string, string];
+  useComputerOpponent(s, scenario.id, [], { side: a, bot: 'random' }, { speed: 'fast', paused });
+  useComputerOpponent(s, scenario.id, [], { side: b, bot: 'random' }, { speed: 'fast', paused });
+  return null;
+}
+
+let root: Root | null = null;
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance', 'Date'] });
+  root = createRoot(document.createElement('div'));
+});
+afterEach(() => {
+  reactAct(() => root?.unmount());
+  vi.useRealTimers();
+  session = null;
+});
+
+/** Inside one `act` React renders only once, so a move per step: advance the clock in small steps, each its own act. */
+async function ticks(n: number, until?: () => boolean) {
+  for (let i = 0; i < n && !until?.(); i++) await reactAct(() => vi.advanceTimersByTimeAsync(70));
+}
+
+describe('two computers on one game', () => {
+  it('Pause holds them both', async () => {
+    reactAct(() => root!.render(createElement(Both, { paused: true })));
+    await ticks(40);
+    expect(session!.actionCount).toBe(0);
+    reactAct(() => root!.render(createElement(Both, { paused: false })));
+    await ticks(40);
+    expect(session!.actionCount).toBeGreaterThan(10);
+  });
+
+  it('play both sides in turn until the game is over', async () => {
+    reactAct(() => root!.render(createElement(Both, { paused: false })));
+    await ticks(3_000, () => !!session!.state.result);
+    expect(session!.state.result).not.toBeNull();
+    const owners = new Set<string>();
+    for (const e of session!.log) if (e.type === 'decision.pushed') owners.add((e.payload as { decision: { owner: string } }).decision.owner);
+    // Decisions of both sides were answered: the game kept going past each hand-over.
+    expect(owners.size).toBe(2);
+  }, 60_000);
+});

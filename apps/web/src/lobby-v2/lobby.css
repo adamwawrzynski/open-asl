@@ -621,6 +621,7 @@
 .deploy-balance .switch { font-size: 14px; }
 .mode-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
 .mode-cards.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.mode-cards.four { grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); }
 .mode-card { display: grid; align-content: start; justify-items: start; gap: 8px; min-height: 176px; padding: 20px 22px; text-align: left; text-transform: none; letter-spacing: 0; line-height: 1.45; color: var(--text); border: 1px solid var(--line); border-top: 3px solid var(--line-hi); border-radius: 6px; background: linear-gradient(180deg, var(--panel), var(--bg-2)); box-shadow: 0 10px 30px rgba(0, 0, 0, .38), inset 0 1px 0 rgba(255, 255, 255, .04); }
 .mode-card:hover:not(:disabled) { border-color: var(--brass); border-top-color: var(--brass); filter: none; box-shadow: 0 12px 34px rgba(0, 0, 0, .5), 0 0 22px rgba(201, 162, 74, .12); }
 .mode-card.on { border-color: var(--brass); border-top-color: var(--brass); background: linear-gradient(180deg, #2f3629, var(--bg-2)); }
@@ -669,7 +670,7 @@
 .user-list .user-row .presence-dot { margin-left: auto; }
 
 @media (max-width: 900px) {
-  .mode-cards, .mode-cards.two, .person-actions { grid-template-columns: 1fr; }
+  .mode-cards, .mode-cards.two, .mode-cards.four, .person-actions { grid-template-columns: 1fr; }
   .mode-card { min-height: 0; }
   .start-prompt { grid-template-columns: 1fr; }
 }
