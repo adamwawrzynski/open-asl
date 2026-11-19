@@ -12,8 +12,8 @@ import { BotReplay } from '../src/match/BotReplay';
 
 // The real board needs the whole game screen; here it only reports what it was given.
 vi.mock('../src/match/ReplayBoard', () => ({
-  ReplayBoard: (p: { matchId: string; match: { scenarioId: string; seed?: string }; actions: Action[]; los?: string; onQuit?: () => void }) => (
-    <div data-testid="board" data-match-id={p.matchId} data-scenario={p.match.scenarioId} data-seed={p.match.seed} data-los={p.los ?? ''} data-actions={p.actions.length}>
+  ReplayBoard: (p: { matchId: string; match: { scenarioId: string; seed?: string; balance: string[] }; scenario: { sides: { side: string }[]; forces: unknown[] }; actions: Action[]; los?: string; outcome?: string; onQuit?: () => void }) => (
+    <div data-testid="board" data-match-id={p.matchId} data-scenario={p.match.scenarioId} data-seed={p.match.seed} data-los={p.los ?? ''} data-actions={p.actions.length} data-balance={p.match.balance.join(',')} data-outcome={p.outcome ?? ''} data-forces={JSON.stringify(p.scenario.forces)}>
       <button onClick={p.onQuit}>quit board</button>
     </div>
   ),
@@ -96,6 +96,31 @@ describe('the bot replay page', () => {
     expect(entries()[1]!.textContent).toContain('Draw');
     expect(host.querySelector('[data-testid="board"]')).toBeNull();
     expect(host.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('lists a capped game and a game with no result, labelled instead of a winner, and replays them', async () => {
+    await load(strToU8(`${line({ capped: true, result: null })}\n${line({ seed: 'nr', result: null })}\n`));
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(entries()).toHaveLength(2);
+    expect(entries()[0]!.textContent).toContain('capped · no result');
+    expect(entries()[1]!.textContent).toContain('no result');
+    expect(entries()[1]!.textContent).not.toContain('capped');
+    await reactAct(async () => entries()[0]!.click());
+    const board = host.querySelector<HTMLElement>('[data-testid="board"]')!;
+    expect(board.dataset.outcome).toBe('capped · no result');
+    expect(board.dataset.actions).toBe('5');
+  });
+
+  it('applies the recorded balance to the scenario handed to the board', async () => {
+    await load(strToU8(`${line()}\n${line({ seed: 'bal', balance: ['am'] })}\n`));
+    await reactAct(async () => entries()[0]!.click());
+    const plain = host.querySelector<HTMLElement>('[data-testid="board"]')!;
+    expect(plain.dataset.balance).toBe('');
+    await reactAct(async () => host.querySelector<HTMLButtonElement>('[data-testid="board"] button')!.click());
+    await reactAct(async () => entries()[1]!.click());
+    const balanced = host.querySelector<HTMLElement>('[data-testid="board"]')!;
+    expect(balanced.dataset.balance).toBe('am');
+    expect(balanced.dataset.forces).not.toBe(plain.dataset.forces);
   });
 
   it('reads a gzipped file too', async () => {

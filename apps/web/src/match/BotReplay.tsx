@@ -2,7 +2,7 @@ import { useMemo, useState, type ChangeEvent } from 'react';
 import { Link } from 'react-router';
 import { rulesetFor, scenarioById } from '@asl/content';
 import { ReplayBoard } from './ReplayBoard';
-import { parseReplayFile, recordToMatchDoc, type ParsedReplayFile, type ReplayRecord } from './replayFile';
+import { noResultLabel, parseReplayFile, recordScenario, recordToMatchDoc, type ParsedReplayFile, type ReplayRecord } from './replayFile';
 
 /** Read a file's bytes; `File.arrayBuffer` where there is one, a `FileReader` where there is not. */
 function readBytes(file: File): Promise<Uint8Array> {
@@ -22,7 +22,7 @@ function botsLabel(rec: ReplayRecord): string {
 }
 
 function resultLabel(rec: ReplayRecord): string {
-  if (!rec.result) return 'no result';
+  if (!rec.result) return noResultLabel(rec)!;
   if (!rec.result.winner) return `Draw · ${rec.result.reason}`;
   const name = rec.botNames[rec.result.winner];
   return `${name ?? rec.result.winner} won · ${rec.result.reason}`;
@@ -30,7 +30,7 @@ function resultLabel(rec: ReplayRecord): string {
 
 /** The rules the game was recorded under, when they are not the ones this app plays by (null: same, or the scenario is unknown). */
 function rulesMismatch(rec: ReplayRecord): string | null {
-  const scenario = scenarioById(rec.scenarioId);
+  const scenario = recordScenario(rec).scenario;
   if (!scenario) return null;
   const current = rulesetFor(scenario).versionHash;
   return current === rec.rulesVersion ? null : rec.rulesVersion;
@@ -60,7 +60,8 @@ export function BotReplay() {
   };
 
   const rec = parsed && picked !== null ? parsed.records[picked] : undefined;
-  const scenario = rec ? scenarioById(rec.scenarioId) : undefined;
+  const found = useMemo(() => (rec ? recordScenario(rec) : null), [rec]);
+  const scenario = found?.scenario ?? undefined;
   const match = useMemo(() => (rec && scenario ? recordToMatchDoc(rec) : null), [rec, scenario]);
 
   if (rec && picked !== null) {
@@ -76,13 +77,13 @@ export function BotReplay() {
         <div className="gate">
           <div className="gate-card" data-testid="unknown-scenario">
             <h1>Scenario not available</h1>
-            <p>This game was recorded on the scenario “{rec.scenarioId}”, which this version of the app does not have, so it cannot be replayed.</p>
+            <p>{found?.problem}</p>
             <button onClick={back}>Back to the list</button>
           </div>
         </div>
       );
     }
-    return <ReplayBoard key={picked} matchId={`replay-${picked}`} match={match} scenario={scenario} actions={rec.actions} los={rec.los} onQuit={back} />;
+    return <ReplayBoard key={picked} matchId={`replay-${picked}`} match={match} scenario={scenario} actions={rec.actions} los={rec.los} outcome={noResultLabel(rec) ?? undefined} onQuit={back} />;
   }
 
   return (

@@ -3,6 +3,8 @@ import { scenarioById } from '@asl/content';
 import { MIRROR } from '@asl/engine';
 import type { Action, GameResult } from '@asl/engine';
 import type { MatchDoc } from '@asl/platform';
+import type { ScenarioDef } from '@asl/rules';
+import { matchScenario } from './scenarios';
 
 /** One recorded bot game, reduced to what a replay needs. The file contract is in `packages/bots/README.md`. */
 export interface ReplayRecord {
@@ -12,10 +14,15 @@ export interface ReplayRecord {
   mirror: boolean;
   los: 'grid' | 'pixel';
   rulesVersion: string;
+  /** Balance option ids the game was played with (input to `applyBalance`); empty when the file has none. */
+  balance: string[];
   /** Side id -> the name of the bot that played it. */
   botNames: Record<string, string>;
   actions: Action[];
+  /** `null` for a game that was stopped at the action limit (see `capped`) or that has no result. */
   result: GameResult | null;
+  /** The runner stopped the game at its action limit instead of playing it to the end. */
+  capped: boolean;
 }
 
 export interface ParsedReplayFile {
@@ -29,15 +36,16 @@ const isObject = (x: unknown): x is Record<string, unknown> => typeof x === 'obj
 function toRecord(raw: unknown): ReplayRecord | string {
   if (!isObject(raw)) return 'not a JSON object';
   if (raw.v !== 1) return `unsupported version ${JSON.stringify(raw.v)}`;
-  if (raw.capped) return 'the game was capped, not played to the end';
-  const { scenarioId, seed, mirror, los, rulesVersion, bots, actions, result } = raw;
+  const { scenarioId, seed, mirror, los, rulesVersion, bots, actions, result, balance } = raw;
   if (typeof scenarioId !== 'string' || typeof seed !== 'string') return 'missing scenarioId or seed';
   if (typeof mirror !== 'boolean') return 'missing mirror';
   if (los !== 'grid' && los !== 'pixel') return 'los must be "grid" or "pixel"';
   if (typeof rulesVersion !== 'string') return 'missing rulesVersion';
   if (!Array.isArray(actions) || !actions.every((a) => isObject(a) && typeof a.type === 'string')) return 'missing or malformed actions';
-  if (result === null || result === undefined) return 'the game has no result';
-  if (!isObject(result) || (result.winner !== null && typeof result.winner !== 'string') || typeof result.reason !== 'string') return 'malformed result';
+  if (balance !== undefined && balance !== null && !(Array.isArray(balance) && balance.every((b) => typeof b === 'string'))) return 'balance must be a list of strings';
+  // A capped game or one without a result is still a recording: it replays to its last action.
+  const noResult = result === null || result === undefined;
+  if (!noResult && (!isObject(result) || (result.winner !== null && typeof result.winner !== 'string') || typeof result.reason !== 'string')) return 'malformed result';
   const botNames: Record<string, string> = {};
   if (isObject(bots)) for (const [side, bot] of Object.entries(bots)) if (isObject(bot) && typeof bot.name === 'string') botNames[side] = bot.name;
   return {
@@ -46,9 +54,11 @@ function toRecord(raw: unknown): ReplayRecord | string {
     mirror,
     los,
     rulesVersion,
+    balance: Array.isArray(balance) ? (balance as string[]) : [],
     botNames,
     actions: actions as Action[],
-    result: { winner: result.winner as string | null, reason: result.reason },
+    result: noResult ? null : { winner: (result as Record<string, unknown>).winner as string | null, reason: (result as Record<string, unknown>).reason as string },
+    capped: raw.capped === true,
   };
 }
 
@@ -92,7 +102,7 @@ function gunzipAll(bytes: Uint8Array): { data: Uint8Array; error: string | null 
 /**
  * Read a recorded-games file: JSON Lines, plain or gzipped (recognised by the `1f 8b` header; several concatenated
  * gzip members are read as one stream). Never throws; a record that cannot be used (other version, missing fields,
- * capped or unfinished, cut off mid-line or mid-gzip) is reported in `errors` and the other records are still returned.
+ * cut off mid-line or mid-gzip) is reported in `errors` and the other records are still returned.
  */
 export function parseReplayFile(bytes: Uint8Array): ParsedReplayFile {
   const records: ReplayRecord[] = [];
@@ -142,7 +152,7 @@ export function recordToMatchDoc(rec: ReplayRecord): MatchDoc {
     status: 'complete',
     scenarioId: rec.scenarioId,
     scenarioTitle: scenarioById(rec.scenarioId)?.title ?? rec.scenarioId,
-    balance: [],
+    balance: rec.balance,
     seed: recordSeed(rec),
     rulesetVersionHash: rec.rulesVersion,
     createdBy: '',
@@ -155,4 +165,25 @@ export function recordToMatchDoc(rec: ReplayRecord): MatchDoc {
     updatedAt: null,
     completedAt: null,
   };
+}
+
+/**
+ * The scenario a record was played on, with its balance options applied (as the harness does on replay), or why it
+ * cannot be had: the scenario is unknown to this build, or a balance option is unknown or unavailable.
+ */
+export function recordScenario(rec: ReplayRecord): { scenario: ScenarioDef; problem?: undefined } | { scenario: null; problem: string } {
+  if (!scenarioById(rec.scenarioId)) return { scenario: null, problem: `This game was recorded on the scenario “${rec.scenarioId}”, which this version of the app does not have, so it cannot be replayed.` };
+  try {
+    const scenario = matchScenario(rec.scenarioId, rec.balance);
+    if (scenario) return { scenario };
+  } catch (e) {
+    return { scenario: null, problem: `The balance options of this game (${rec.balance.join(', ')}) cannot be applied: ${(e as Error).message}` };
+  }
+  return { scenario: null, problem: `Scenario “${rec.scenarioId}” is not available.` };
+}
+
+/** What to show where a winner would be, for a game that has none ("capped · no result"); null when it has a result. */
+export function noResultLabel(rec: ReplayRecord): string | null {
+  if (rec.result) return null;
+  return rec.capped ? 'capped · no result' : 'no result';
 }
