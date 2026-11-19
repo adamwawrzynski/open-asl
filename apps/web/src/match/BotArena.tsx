@@ -1,10 +1,14 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { scenarioName, scenarioNumber } from '@asl/content';
 import { useComputerOpponent, type ComputerSpeed } from '../ai';
 import { BOT_CHOICES } from '../ai/bots';
+import type { Action } from '@asl/engine';
+import type { AarDoc } from '@asl/platform';
+import { LocalReport } from '../aar/AarPage';
 import { GameScreen } from '../GameScreen';
 import { useLocalGame, type Session } from '../game/session';
+import { buildArenaReport } from './arenaReport';
 import { ARENA_SCENARIOS, arenaFromParams, arenaPath, newArenaSeed, type ArenaSetup } from './arenaSetup';
 
 const SPEEDS: { id: ComputerSpeed; label: string }[] = [
@@ -87,7 +91,21 @@ function ArenaPicker() {
 function ArenaMatch({ setup }: { setup: ArenaSetup }) {
   const { scenario, seed, bots } = setup;
   const navigate = useNavigate();
-  const played = useLocalGame(scenario, seed);
+  // Every action the bots submit, in order: with the seed it is the whole game, which the report is built from.
+  const actions = useRef<Action[]>([]);
+  const played = useLocalGame(scenario, seed, { onAct: (_n, action) => void actions.current.push(action) });
+  const [report, setReport] = useState<AarDoc | null>(null);
+  const [reportState, setReportState] = useState<'idle' | 'building' | 'failed'>('idle');
+  const [showReport, setShowReport] = useState(false);
+  const openReport = () => {
+    setShowReport(true);
+    const result = played.state.result;
+    if (report || !result) return;
+    setReportState('building');
+    buildArenaReport(setup, actions.current, result)
+      .then((r) => { setReport(r); setReportState('idle'); })
+      .catch((e) => { console.error('Arena report failed', e); setReportState('failed'); });
+  };
   const [revealing, setRevealing] = useState(false);
   const [paused, setPaused] = useState(false);
   const [speed, setSpeed] = useState<ComputerSpeed>(readSpeed);
@@ -129,6 +147,11 @@ function ArenaMatch({ setup }: { setup: ArenaSetup }) {
             {paused ? 'Resume' : 'Pause'}
           </button>
         )}
+        {over && (
+          <button className="small primary" onClick={openReport}>
+            Show report
+          </button>
+        )}
         <span className="seg small" title="How fast the computers' moves are played out">
           {SPEEDS.map((s) => (
             <button key={s.id} className={speed === s.id ? 'on' : ''} onClick={() => pickSpeed(s.id)}>
@@ -140,6 +163,15 @@ function ArenaMatch({ setup }: { setup: ArenaSetup }) {
           New match
         </Link>
       </div>
+      {showReport && report && <LocalReport report={report} onClose={() => setShowReport(false)} />}
+      {showReport && !report && (
+        <div className="aar-overlay">
+          <p className="aar-loading" style={{ padding: 40 }}>
+            {reportState === 'failed' ? 'The report could not be built (see the console).' : 'Building the report…'}{' '}
+            {reportState === 'failed' && <button onClick={() => setShowReport(false)}>Back to the board</button>}
+          </p>
+        </div>
+      )}
     </>
   );
 }

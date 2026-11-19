@@ -158,3 +158,6 @@
 .dice-side .roll-types td.lucky { color: var(--green); }
 .dice-side .roll-types td.unlucky { color: var(--red-hi); }
 .dice-side .tile .k .lc { text-transform: none; }
+
+/* A report built in the browser (bot arena), over the board. */
+.aar-overlay { position: fixed; inset: 0; z-index: 200; overflow: auto; background: var(--bg); }

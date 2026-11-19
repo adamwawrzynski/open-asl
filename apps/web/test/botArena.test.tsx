@@ -71,3 +71,40 @@ describe('two computers on one game', () => {
     expect(owners.size).toBe(2);
   }, 60_000);
 });
+
+describe('the arena report', () => {
+  it('is built from the seed and the bots’ actions, with a series per player turn and no replay of its own', async () => {
+    const { newGame } = await import('@asl/content');
+    const { chooseBotAction, randomPolicy } = await import('../src/ai/bots');
+    const { buildArenaReport } = await import('../src/match/arenaReport');
+    const setup = arenaFromParams(new URLSearchParams('scenario=sk-s7&seed=report-test&a=random&b=random'))!;
+    const { engine, state: s0 } = newGame(setup.scenario, setup.seed);
+    const actions = [];
+    let state = s0;
+    for (let i = 0; !state.result && i < 4000; i++) {
+      const owner = engine.currentDecision(state)!.owner;
+      const action = chooseBotAction(engine, state, owner, randomPolicy, mulberry(i + 1))!;
+      actions.push(action);
+      state = engine.submit(state, action).state;
+    }
+    expect(state.result).not.toBeNull();
+    const report = await buildArenaReport(setup, actions, state.result!);
+    expect(report.scenario.id).toBe('sk-s7');
+    expect(report.result.winner).toBe(state.result!.winner);
+    expect(report.sides.every((s) => s.player.computer)).toBe(true);
+    // Strength is the series per player turn that every scenario gets: a label per player turn and one count per side.
+    expect(report.strength.labels.length).toBeGreaterThan(2);
+    for (const side of setup.scenario.sides) expect(report.strength.sides[side.side]).toHaveLength(report.strength.labels.length);
+  }, 60_000);
+});
+
+function mulberry(seed: number) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
