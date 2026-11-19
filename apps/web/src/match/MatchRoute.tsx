@@ -213,7 +213,7 @@ function ComputerMatch({ matchId, match, scenario, actions, onReload }: { matchI
             <b className={`side-${mySide}`}>{sideName(mySide ?? undefined)}</b> vs {COMPUTER_NAME} <small className="muted">({sideName(ai?.side)})</small>
           </span>
           <span className="status">
-            {theirTurn ? (computer.caption ? `${sideName(ai?.side)} ${computer.caption}` : `${COMPUTER_NAME} is thinking…`) : computer.caption ? `Your move · last: ${sideName(ai?.side)} ${computer.caption}` : 'Your move'}
+            {computer.error ? `${COMPUTER_NAME} is stuck: ${computer.error}` : theirTurn ? (computer.caption ? `${sideName(ai?.side)} ${computer.caption}` : `${COMPUTER_NAME} is thinking…`) : computer.caption ? `Your move · last: ${sideName(ai?.side)} ${computer.caption}` : 'Your move'}
           </span>
           <span className="seg small" title={`How fast ${COMPUTER_NAME}'s moves are played out`}>
             {(['slow', 'normal', 'fast'] as const).map((s) => (

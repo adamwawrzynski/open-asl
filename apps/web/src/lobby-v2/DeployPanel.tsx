@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { fixturesFor } from '@asl/content';
 import { scenarioRuleset, type ScenarioDef } from '@asl/rules';
-import { COMPUTER_AVAILABLE, COMPUTER_NAME, COMPUTER_OPPONENTS, RANDOM_SIDE, rankFor, type Competition, type MatchMode, type MatchVisibility, type Pace } from '@asl/platform';
+import { ARENA_SCENARIOS, arenaPath, newArenaSeed } from '../match/arenaSetup';
+import { COMPUTER_AVAILABLE, COMPUTER_NAME, RANDOM_SIDE, computerSides, rankFor, type Competition, type MatchMode, type MatchVisibility, type Pace } from '@asl/platform';
 import { useMember } from '../auth/AuthProvider';
 import { api, errorOf } from '../firebase';
 import { UserPicker } from '../lobby/UserPicker';
@@ -38,15 +39,17 @@ export function DeployPanel({ scenario, challengeUid }: { scenario: ScenarioDef;
   const rulesetId = scenarioRuleset(scenario);
   // The computer plays only the Starter Kit until Chapter A is done: the Full ASL lobby does not offer it.
   const offerComputer = COMPUTER_AVAILABLE && rulesetId === 'starter-kit';
+  // Watching two computers play is offered where the computer is, for the scenarios the bots can play.
+  const canWatchBots = offerComputer && ARENA_SCENARIOS.some((s) => s.id === scenario.id);
   const sideName = (id: string) => scenario.sides.find((s) => s.side === id)?.name ?? id;
   const badge = (id: string) => <SideBadge scenario={scenario} side={id} />;
   const otherSide = (id: string) => scenario.sides.find((s) => s.side !== id)?.side ?? '';
   /** You play: each side with its emblem, or a random draw. */
   const sidePicker = <div><span className="option-label">You play</span><div className="seg">{scenario.sides.map((s) => <button key={s.side} className={side === s.side ? 'on' : ''} onClick={() => setSide(s.side)}>{badge(s.side)}</button>)}<button className={side === RANDOM_SIDE ? 'on' : ''} onClick={() => setSide(RANDOM_SIDE)}>Random</button></div></div>;
   // The sides the computer opponent plays in this scenario (none: it is not offered here yet).
-  const computerSides = COMPUTER_OPPONENTS[scenario.id] ?? [];
+  const computerPlays = computerSides(scenario);
   // Against the computer the player may take any side it can play against; the first side the card lists by default.
-  const humanChoices = scenario.sides.filter((s) => computerSides.includes(otherSide(s.side))).map((s) => s.side);
+  const humanChoices = scenario.sides.filter((s) => computerPlays.includes(otherSide(s.side))).map((s) => s.side);
   const [computerSide, setComputerSide] = useState<string | null>(null);
   // Games against the computer are public unless the player says otherwise: public ones get a report and a record entry.
   const [computerVisibility, setComputerVisibility] = useState<MatchVisibility>('public');
@@ -105,7 +108,7 @@ export function DeployPanel({ scenario, challengeUid }: { scenario: ScenarioDef;
         : <div className="buttons"><button className="primary" disabled={busy || taken || !target} onClick={() => target && invite(target.uid, target.nickname)}>{busy ? 'Sending…' : `Send challenge${target ? ` to ${target.nickname}` : ''}`}</button><Link className="btn" to={`/app/${rulesetId}/games?scenario=${scenario.id}`}>Play it another way</Link></div>}
       {error && <p className="warn">{error}</p>}
     </section>
-    : <div className={`mode-cards ${offerComputer ? '' : 'two'}`}>
+    : <div className={`mode-cards ${canWatchBots ? 'four' : offerComputer ? '' : 'two'}`}>
       <button className="mode-card" disabled={busy} onClick={() => { setMode('hotseat'); void start('hotseat'); }}>
         <span className="mode-kicker">Play now</span>
         <b>Hotseat</b>
@@ -125,6 +128,12 @@ export function DeployPanel({ scenario, challengeUid }: { scenario: ScenarioDef;
         {humanChoices.length > 0 && <p className="deploy-note mode-note">{computerVisibility === 'public' ? `Public games against ${COMPUTER_NAME} get an after action report and show on your service record.` : `A private game against ${COMPUTER_NAME} gets no report and stays off your record.`}</p>}
         <span className="mode-cta">{busy && mode === 'computer' ? 'Opening the table…' : humanChoices.length ? `Start vs ${COMPUTER_NAME} ▶` : 'Not available'}</span>
       </div>}
+      {canWatchBots && <button className="mode-card" disabled={busy} onClick={() => navigate(arenaPath({ scenario, seed: newArenaSeed(), bots: ['random', 'random'] }))}>
+        <span className="mode-kicker">Watch</span>
+        <b>Two computers</b>
+        <p>{COMPUTER_NAME} plays both the {sideName(scenario.sides[0]!.side)} and the {sideName(scenario.sides[1]!.side)}, and you watch at the pace you choose. Nothing is saved or rated.</p>
+        <span className="mode-cta">Watch the computers ▶</span>
+      </button>}
       <button className={`mode-card ${mode === 'person' ? 'on' : ''}`} disabled={busy} onClick={() => setMode(mode === 'person' ? null : 'person')}>
         <span className="mode-kicker">Online</span>
         <b>Another player</b>

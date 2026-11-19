@@ -9,11 +9,14 @@ import regionalAtlasUrl from 'world-atlas/countries-50m.json?url';
 import tacticalAtlasUrl from 'world-atlas/countries-10m.json?url';
 import type { FeatureCollection, LineString, Point, Position } from 'geojson';
 import { SCENARIO_CATALOG, THEATERS, scenarioById, type ScenarioCatalogEntry, type TheaterId } from '@asl/content';
-import { COL, COMPUTER_AVAILABLE, COMPUTER_NAME, COMPUTER_OPPONENTS, balanceLabel, type RulesetId, type ScenarioStatsDoc } from '@asl/platform';
+import { COL, COMPUTER_AVAILABLE, COMPUTER_NAME, balanceLabel, computerSides, type RulesetId, type ScenarioStatsDoc } from '@asl/platform';
 import { useLobbyRuleset } from './ruleset';
 
 /** Scenarios the computer opponent can sit down at. */
-const botPlays = (id: string) => (COMPUTER_OPPONENTS[id]?.length ?? 0) > 0;
+const botPlays = (id: string) => {
+  const definition = scenarioById(id);
+  return !!definition && computerSides(definition).length > 0;
+};
 import { db } from '../firebase';
 import { Briefing } from '../panels/Briefing';
 import { Emblem as NationalEmblem } from '../fx/TurnChit';
