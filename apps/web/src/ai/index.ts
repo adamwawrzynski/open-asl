@@ -3,6 +3,7 @@ import { decide, resolveBot, rngFor, type BotSession } from '@asl/bots';
 import { scenarioById } from '@asl/content';
 import type { Ping, Session } from '../game/session';
 import { captionFor } from './bots';
+import { findRemoteBot } from './remoteBots';
 
 export interface ComputerSeat {
   side: string;
@@ -19,6 +20,9 @@ const MOVE_DELAY_MS: Record<ComputerSpeed, number> = { slow: 1200, normal: 450, 
 
 /** After this many refused actions in a row the computer gives up rather than spin. */
 const MAX_REFUSALS = 25;
+
+/** Ids of bots served over HTTP (`@asl/bots` `remoteBot`). */
+const REMOTE_PREFIX = 'remote:';
 
 const NO_PINGS: Ping[] = [];
 
@@ -38,7 +42,7 @@ interface Running {
  * The bot answers asynchronously: when the state changes, the computer is paused or the component unmounts while it
  * is still working, the pending request is aborted and its answer is discarded, never played.
  */
-export function useComputerOpponent(session: Session, scenarioId: string, _balance: string[], seat: ComputerSeat | null, opts: { budgetMs?: number; speed?: ComputerSpeed; paused?: boolean; seed?: string; onMove?: (thinkMs: number) => void } = {}) {
+export function useComputerOpponent(session: Session, scenarioId: string, balance: string[], seat: ComputerSeat | null, opts: { budgetMs?: number; speed?: ComputerSpeed; paused?: boolean; seed?: string; onMove?: (thinkMs: number) => void } = {}) {
   const [caption, setCaption] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [running, setRunning] = useState<Running | null>(null);
@@ -55,6 +59,8 @@ export function useComputerOpponent(session: Session, scenarioId: string, _balan
   const speed = opts.speed ?? 'normal';
   const paused = !!opts.paused;
   const seed = opts.seed ?? scenarioId;
+  // The caller passes a fresh array each render; the bot is restarted only when its contents change.
+  const balanceKey = balance.join(',');
   const { state, engine } = session;
   const decision = engine.currentDecision(state);
   const myTurn = side !== null && !state.result && decision?.owner === side;
@@ -70,8 +76,15 @@ export function useComputerOpponent(session: Session, scenarioId: string, _balan
     }
     let cancelled = false;
     let started: BotSession | null = null;
-    resolveBot(bot)
-      .start({ scenario, side, engine, seed })
+    // A remote bot that is not registered is an error, never a quiet swap for the random bot.
+    const found = bot.startsWith(REMOTE_PREFIX)
+      ? findRemoteBot(bot).then((b) => {
+          if (!b) throw new Error(`The bot ${bot} is not available: its address is not saved in this browser, or it could not be reached.`);
+          return b;
+        })
+      : Promise.resolve(resolveBot(bot));
+    found
+      .then((runtime) => runtime.start({ scenario, side, engine, seed, ...(balance.length > 0 ? { balance } : {}) }))
       .then((botSession) => {
         if (cancelled) return botSession.dispose();
         started = botSession;
@@ -88,7 +101,7 @@ export function useComputerOpponent(session: Session, scenarioId: string, _balan
       started?.dispose();
       setRunning(null);
     };
-  }, [scenarioId, side, bot, engine, seed]);
+  }, [scenarioId, side, bot, engine, seed, balanceKey]);
 
   useEffect(() => {
     if (!myTurn || side === null || paused || gaveUp || !running) return;

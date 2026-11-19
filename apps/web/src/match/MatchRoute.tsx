@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { collection, doc, getDocs, onSnapshot, orderBy, query } from 'firebase/firestore';
 import type { Action } from '@asl/engine';
@@ -21,6 +21,7 @@ import { useUndoRequest } from './useUndoRequest';
 import { useDevFixture } from './useDevFixture';
 import { type HotseatLock, usePersistedGame } from './usePersistedGame';
 import { BOT_VERSION, type ComputerSpeed, useComputerOpponent } from '../ai';
+import { readComputerBot } from '../ai/remoteBots';
 import type { Session } from '../game/session';
 import { ChatDock } from '../chat/ChatDock';
 import { SUPPORT_NAME } from '../siteConfig';
@@ -176,11 +177,14 @@ function HotseatMatch({ matchId, match, scenario, actions, onReload }: { matchId
  */
 function ComputerMatch({ matchId, match, scenario, actions, onReload }: { matchId: string; onReload(): void } & Loaded) {
   const navigate = useNavigate();
-  const ai = match.computer ?? null;
+  // The bot is the player's choice in this browser (`asl.computerBot`); it overrides the bot the match was created with.
+  const [botPref] = useState(readComputerBot);
+  const created = match.computer ?? null;
+  const ai = useMemo(() => (created && botPref ? { ...created, bot: botPref } : created), [created, botPref]);
   // The computer's moves are recorded with the bot's version and how long it thought.
   const thinkMs = useRef(0);
   const { session: played, writeError, scored, lock } = usePersistedGame(matchId, match, scenario, actions, {
-    meta: (a) => (a.side === ai?.side ? { bot: { version: BOT_VERSION, ms: Math.round(thinkMs.current) } } : undefined),
+    meta: (a) => (a.side === ai?.side ? { bot: { version: botPref ?? BOT_VERSION, ms: Math.round(thinkMs.current) } } : undefined),
   });
   const mySide = Object.keys(match.seats).find((s) => s !== ai?.side) ?? null;
   const [revealing, setRevealing] = useState(false);

@@ -2,12 +2,12 @@ import { useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { scenarioName, scenarioNumber } from '@asl/content';
 import { useComputerOpponent, type ComputerSpeed } from '../ai';
-import { BOT_CHOICES } from '../ai/bots';
 import type { Action } from '@asl/engine';
 import type { AarDoc } from '@asl/platform';
 import { LocalReport } from '../aar/AarPage';
 import { GameScreen } from '../GameScreen';
 import { useLocalGame, type Session } from '../game/session';
+import { ModelPicker } from './ModelPicker';
 import { buildArenaReport } from './arenaReport';
 import { ARENA_SCENARIOS, arenaFromParams, arenaPath, newArenaSeed, type ArenaSetup } from './arenaSetup';
 
@@ -43,16 +43,10 @@ function ArenaPicker() {
   if (!scenario) return null;
   const start = () => navigate(arenaPath({ scenario, seed: seed.trim() || newArenaSeed(), bots }));
   const botPicker = (i: 0 | 1) => (
-    <label className="gate-form">
+    <div className="gate-form">
       <span className="option-label">{scenario.sides[i]!.name}</span>
-      <select value={bots[i]} onChange={(e) => setBots((b) => (i === 0 ? [e.target.value, b[1]] : [b[0], e.target.value]))}>
-        {BOT_CHOICES.map((b) => (
-          <option key={b.id} value={b.id}>
-            {b.name}
-          </option>
-        ))}
-      </select>
-    </label>
+      <ModelPicker value={bots[i]} side={scenario.sides[i]!.side} scenarioId={scenario.id} onChange={(id) => setBots((b) => (i === 0 ? [id, b[1]] : [b[0], id]))} />
+    </div>
   );
   return (
     <div className="gate">

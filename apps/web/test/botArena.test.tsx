@@ -22,6 +22,8 @@ describe('the bot arena address', () => {
     expect(arenaFromParams(new URLSearchParams(''))).toBeNull();
     expect(arenaFromParams(new URLSearchParams('scenario=sk-s7&a=ghost'))!.bots).toEqual(['random', 'random']);
     expect(arenaFromParams(new URLSearchParams('scenario=sk-s7&a=pass&b=random'))!.bots).toEqual(['pass', 'random']);
+    // A remote bot is restored from the saved addresses when the match starts: its id is kept so a missing one shows an error.
+    expect(arenaFromParams(new URLSearchParams('scenario=sk-s7&a=remote:rl1&b=remote:'))!.bots).toEqual(['remote:rl1', 'remote:']);
     // Object.prototype members are not bots.
     expect(arenaFromParams(new URLSearchParams('scenario=sk-s7&a=toString'))!.bots).toEqual(['random', 'random']);
   });

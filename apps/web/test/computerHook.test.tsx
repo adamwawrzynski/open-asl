@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act as reactAct, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { scenarioById } from '@asl/content';
-import { BOTS, type BotRuntime } from '@asl/bots';
+import { BOTS, registerBot, unregisterBot, type BotRuntime } from '@asl/bots';
 import { useLocalGame, type Session } from '../src/game/session';
 import { useComputerOpponent, type ComputerSeat, type ComputerSpeed } from '../src/ai';
 
@@ -130,6 +130,50 @@ describe('useComputerOpponent', () => {
       expect(actCalls).toBe(1);
     } finally {
       delete BOTS['slow-test'];
+    }
+  });
+
+  it('shows an error and stays paused for a remote bot that is not registered, without falling back to random', async () => {
+    render({ seat: null });
+    const first = session!.engine.currentDecision(session!.state)!.owner;
+    render({ seat: { side: first, bot: 'remote:ghost' }, speed: 'fast' });
+    await wait(5_000);
+    expect(computer!.error).toContain('remote:ghost');
+    expect(computer!.thinking).toBe(false);
+    expect(session!.actionCount).toBe(0);
+  });
+
+  it('plays with a remote bot once it is registered', async () => {
+    const remote: BotRuntime = { ...BOTS['random']!, id: 'remote:t', name: 'T' };
+    registerBot(remote);
+    try {
+      render({ seat: null });
+      const first = session!.engine.currentDecision(session!.state)!.owner;
+      render({ seat: { side: first, bot: 'remote:t' }, speed: 'fast' });
+      await wait(5_000);
+      expect(computer!.error).toBeNull();
+      expect(session!.actionCount).toBeGreaterThan(0);
+    } finally {
+      unregisterBot('remote:t');
+    }
+  });
+
+  it('shows the error of a remote bot whose choose fails and plays nothing', async () => {
+    const broken: BotRuntime = {
+      ...BOTS['random']!,
+      id: 'remote:broken',
+      start: async () => ({ choose: async () => Promise.reject(new Error('https://x.example/choose answered HTTP 500')), dispose: () => {} }),
+    };
+    registerBot(broken);
+    try {
+      render({ seat: null });
+      const first = session!.engine.currentDecision(session!.state)!.owner;
+      render({ seat: { side: first, bot: 'remote:broken' }, speed: 'fast' });
+      await wait(5_000);
+      expect(computer!.error).toContain('HTTP 500');
+      expect(session!.actionCount).toBe(0);
+    } finally {
+      unregisterBot('remote:broken');
     }
   });
 });

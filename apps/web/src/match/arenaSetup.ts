@@ -1,6 +1,6 @@
 import { PLAYABLE_SCENARIOS, scenarioById } from '@asl/content';
 import { scenarioRuleset, type ScenarioDef } from '@asl/rules';
-import { BOTS } from '@asl/bots';
+import { findBot } from '@asl/bots';
 
 /** The Starter Kit scenarios the bots can play (a bot plays only the Starter Kit rules for now). */
 export const ARENA_SCENARIOS: ScenarioDef[] = PLAYABLE_SCENARIOS.filter((s) => scenarioRuleset(s) === 'starter-kit');
@@ -18,7 +18,8 @@ export function arenaFromParams(params: URLSearchParams): ArenaSetup | null {
   if (!scenario || !ARENA_SCENARIOS.includes(scenario)) return null;
   const bot = (key: string) => {
     const id = params.get(key) ?? '';
-    return Object.hasOwn(BOTS, id) ? id : 'random';
+    // A remote bot is registered later (from the saved addresses); the match then shows an error if it is missing.
+    return findBot(id) || id.startsWith('remote:') ? id : 'random';
   };
   return { scenario, seed: params.get('seed') || 'arena', bots: [bot('a'), bot('b')] };
 }
