@@ -59,9 +59,17 @@ pauses; it never falls back to another bot.
 
 Answer: `{}`. Sent without waiting when the game ends or the session is dropped.
 
+### Trust and limits
+
+The `seed` a remote bot receives is derived from the game seed and does not reveal it, but only as long as the game seed
+is not guessable: the derivation is not keyed, so a hostile bot could brute-force a predictable seed (the arena's default
+`arena-*` seeds, or the `arena` default taken from the address) and recover the dice. Remote bots are trusted not to
+cheat in normal use. A bot you do not trust should be played only with unguessable seeds (the harness: pass a random
+`--seed-prefix`; the web arena: type a random seed).
+
 ### Addresses and CORS
 
-`https:` addresses work from any page; `http:` only for `localhost` and `127.0.0.1` (browsers block other plain-http
+`https:` addresses work from any page; `http:` only for `localhost`, `127.0.0.1` and `[::1]` (browsers block other plain-http
 requests as mixed content). An address must not contain a user name or password, a query string or a fragment (send a key
 with the `headers` option). Requests never follow redirects (`redirect: 'error'`), and an answer larger than 256 KB is an
 error. The web app calls the bot from the player's browser, so the server must answer `OPTIONS`
@@ -96,7 +104,7 @@ to the address the player entered, so only add bots you trust.
 - The bot list address follows the same rules as a bot address (https, or http on localhost; no credentials, query or
   fragment). Fetching it has a time limit (30 s by default, `timeoutMs`; `signal` aborts it), does not follow redirects, and
   the list may not be larger than 1 MB.
-- A bot list that is not on this machine may not list `localhost` / `127.0.0.1` endpoints (they are skipped with a warning);
+- A bot list that is not on this machine may not list `localhost` / `127.0.0.1` / `[::1]` endpoints (they are skipped with a warning);
   a list served from `http://localhost` may.
 
 ## Recorded game file contract

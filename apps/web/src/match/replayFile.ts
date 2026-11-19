@@ -169,7 +169,8 @@ export function recordToMatchDoc(rec: ReplayRecord): MatchDoc {
 
 /**
  * The scenario a record was played on, with its balance options applied (as the harness does on replay), or why it
- * cannot be had: the scenario is unknown to this build, or a balance option is unknown or unavailable.
+ * cannot be had: the scenario is unknown to this build, or a balance option is unavailable (`applyBalance` throws for that;
+ * it silently ignores ids that name no option of the scenario).
  */
 export function recordScenario(rec: ReplayRecord): { scenario: ScenarioDef; problem?: undefined } | { scenario: null; problem: string } {
   if (!scenarioById(rec.scenarioId)) return { scenario: null, problem: `This game was recorded on the scenario “${rec.scenarioId}”, which this version of the app does not have, so it cannot be replayed.` };
