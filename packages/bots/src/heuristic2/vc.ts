@@ -80,14 +80,24 @@ export interface Goal {
   immediate: boolean;
   /**
    * The condition's primary count and what it must reach (`required` is null while hidden or without a number). For
-   * `clear` of one area `current` is the holders left and `required` the number allowed; for `afv` `required` is the
-   * enemy's losses; for a composite `current` is the number of achieved children.
+   * `clear` of one area `current` is the holders left (stand-ins included) and `required` the number allowed; for
+   * `clearAreas` `current` is the areas surely clear; for `afv` `required` is the enemy's losses; for a composite
+   * `current` is the number of achieved children. `required` is null while hidden or unknown, e.g. a `guns` goal
+   * while no qualifying Gun is known to the side.
    */
   current: number;
   required: number | null;
-  /** In [0, 1]; an `all` is the minimum, an `any` the maximum of its children. */
+  /**
+   * In [0, 1]; an `all` is the minimum, an `any` the maximum of its non-veto children (vetoes are soft penalties and
+   * never cap progress; a veto's own progress is its margin).
+   */
   progress: number;
-  /** For `clear`: one target per hex of a visible holder or "?" stand-in in the area. */
+  /**
+   * The places the plan can walk to or shoot at. For `clear`: one target per hex of a visible holder or "?" stand-in
+   * in the area; a stand-in is counted as a possible holder (conservative), so an area defended only by concealed
+   * units is neither achieved nor full progress. For `together` (`forcesInBuilding`): only the single most promising
+   * building (the most groups already there, then the lowest id), never every building on the map.
+   */
   targets: VictoryTarget[];
   children: Goal[];
   exit?: { hexes: HexId[]; afvVpRequired: number; afvVpCurrent: number };
@@ -129,15 +139,20 @@ function observe(env: QueryEnv, vc: VictoryCondition, id: string): VictoryObserv
   }
 }
 
-/** The enemy units counted for a `clear` goal: per hex of a visible holder or "?" stand-in inside each target area. */
-function clearTargets(env: QueryEnv, side: SideId, obs: VictoryObservation): VictoryTarget[] {
+/**
+ * The enemy units counted for a `clear` goal: per hex of a visible holder or "?" stand-in inside each target area.
+ * `standIns` is the number of stand-ins per target (area) id: the rules never count them as holders.
+ */
+function clearTargets(env: QueryEnv, side: SideId, obs: VictoryObservation): { targets: VictoryTarget[]; standIns: Map<string, number> } {
   const { counters } = statics(env);
   const out: VictoryTarget[] = [];
+  const standIns = new Map<string, number>();
   const ids = Object.keys(env.state.pieces).sort();
   for (const t of obs.targets) {
     const area = new Set(t.hexes);
     const holders = new Set(t.units);
     const byHex = new Map<HexId, { owner: SideId; units: string[] }>();
+    let stands = 0;
     for (const id of ids) {
       const p = env.state.pieces[id]!;
       if (p.side === side || p.loc.kind !== 'hex' || !area.has(p.loc.hex)) continue;
@@ -145,16 +160,18 @@ function clearTargets(env: QueryEnv, side: SideId, obs: VictoryObservation): Vic
       if (!stand && !holders.has(p.id)) continue;
       const d = counters[p.defId];
       if (!stand && (!d || d.kind === 'sw' || d.kind === 'gun' || p.tags['wreck'] === true)) continue;
+      if (stand) stands++;
       const e = byHex.get(p.loc.hex) ?? { owner: p.side, units: [] };
       e.units.push(p.id);
       byHex.set(p.loc.hex, e);
     }
+    standIns.set(t.id, stands);
     for (const h of [...byHex.keys()].sort()) {
       const e = byHex.get(h)!;
       out.push({ id: `${t.id}@${h}`, hexes: [h], owner: e.owner, units: e.units, value: 1 });
     }
   }
-  return out;
+  return { targets: out, standIns };
 }
 
 /** Progress of a leaf from its observation. */
@@ -188,17 +205,48 @@ function leafProgress(vc: VictoryCondition, obs: VictoryObservation): number {
   }
 }
 
-/** The veto data of a casualty or loss-ratio condition. */
-function vetoOf(vc: VictoryCondition, obs: VictoryObservation | null): { veto: NonNullable<Goal['veto']>; holds: boolean } {
+/**
+ * The veto data of a casualty or loss-ratio condition. `margin` is how safe the side is: for `cvpBelow`
+ * `(limit - current) / limit`; for the loss ratios (limit = the enemy's losses) the smoothed
+ * `(limit - current + 1) / (limit + 1)`, which is 1 at 0:0, falls with every loss and is 0 once the side has lost one
+ * more than the enemy. Both are clamped to [0, 1].
+ */
+function vetoOf(vc: VictoryCondition, obs: VictoryObservation | null): NonNullable<Goal['veto']> {
   const m = metricOf(obs);
   const current = m?.current ?? 0;
   const limit = m?.required ?? 0;
-  if (vc.kind === 'cvpBelow') {
-    return { veto: { current, limit, margin: limit > 0 ? clamp01((limit - current) / limit) : 0 }, holds: current < limit };
+  if (vc.kind === 'cvpBelow') return { current, limit, margin: limit > 0 ? clamp01((limit - current) / limit) : 0 };
+  return { current, limit, margin: clamp01((limit - current + 1) / (limit + 1)) };
+}
+
+/**
+ * Sets the targets, achievement and progress of a `clear` goal. The rules never count a "?" stand-in as a holder, so on
+ * a redacted view an area defended only by concealed units reads as clear; counting each stand-in as a possible holder
+ * (conservative) keeps such a goal open and its progress below 1.
+ */
+function applyClear(goal: Goal, vc: VictoryCondition, obs: VictoryObservation, env: QueryEnv): void {
+  const { targets, standIns } = clearTargets(env, vc.side, obs);
+  goal.targets = targets;
+  const stands = [...standIns.values()].reduce((a, b) => a + b, 0);
+  if (stands === 0) return;
+  const m = metricOf(obs);
+  if (!m) return;
+  if (vc.kind === 'noGoodOrderEnemyIn') {
+    goal.current = m.current + stands;
+    goal.achieved = goal.achieved && goal.current <= (m.required ?? 0);
+    goal.progress = 1 / (1 + Math.max(0, goal.current - (m.required ?? 0)));
+  } else if (vc.kind === 'clearAreas') {
+    const surelyClear = obs.targets.filter((t) => t.units.length === 0 && (standIns.get(t.id) ?? 0) === 0).length;
+    goal.current = surelyClear;
+    goal.achieved = goal.achieved && surelyClear >= (m.required ?? 0);
+    goal.progress = goal.achieved ? 1 : ratio(surelyClear, m.required);
   }
-  // Loss ratios compare with the enemy's losses: a tie is not yet lost, and every loss beyond the enemy's costs margin.
-  const denom = Math.max(limit, 1);
-  return { veto: { current, limit, margin: clamp01((denom - current) / denom) }, holds: current <= limit };
+}
+
+/** The single most promising building of a `forcesInBuilding` condition: the most groups already there, then the lowest id. */
+function bestBuilding(targets: VictoryTarget[]): VictoryTarget[] {
+  const best = [...targets].sort((a, b) => b.value - a.value || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))[0];
+  return best ? [best] : [];
 }
 
 function buildGoal(env: QueryEnv, vc: VictoryCondition, id: string): Goal {
@@ -220,10 +268,13 @@ function buildGoal(env: QueryEnv, vc: VictoryCondition, id: string): Goal {
   if (vc.kind === 'all' || vc.kind === 'any') {
     goal.children = vc.of.map((c, i) => buildGoal(env, c, `${id}.${i}`));
     const done = goal.children.filter((c) => c.achieved).length;
-    if (!obs) goal.achieved = vc.kind === 'all' ? goal.children.every((c) => c.achieved) : done > 0;
+    // A child corrected below the rules' reading (a "?" stand-in in a clear area) lowers the composite too.
+    const fromChildren = vc.kind === 'all' ? goal.children.every((c) => c.achieved) : done > 0;
+    goal.achieved = obs ? obs.achieved && fromChildren : fromChildren;
     goal.current = done;
     goal.required = vc.kind === 'all' ? goal.children.length : 1;
-    const ps = goal.children.map((c) => c.progress);
+    const soft = goal.children.filter((c) => c.verb !== 'veto');
+    const ps = (soft.length > 0 ? soft : goal.children).map((c) => c.progress);
     goal.progress = goal.achieved ? 1 : ps.length === 0 ? 0 : vc.kind === 'all' ? Math.min(...ps) : Math.max(...ps);
     return goal;
   }
@@ -234,14 +285,16 @@ function buildGoal(env: QueryEnv, vc: VictoryCondition, id: string): Goal {
   goal.targets = obs.targets;
   if (verb === 'veto') {
     const v = vetoOf(vc, obs);
-    goal.veto = v.veto;
-    goal.current = v.veto.current;
-    goal.required = v.veto.limit;
-    goal.progress = v.holds ? 1 : 0;
+    goal.veto = v;
+    goal.current = v.current;
+    goal.required = v.limit;
+    goal.progress = v.margin;
     return goal;
   }
   goal.progress = leafProgress(vc, obs);
-  if (verb === 'clear') goal.targets = clearTargets(env, vc.side, obs);
+  if (verb === 'clear') applyClear(goal, vc, obs, env);
+  if (verb === 'together') goal.targets = bestBuilding(obs.targets);
+  if ((vc.kind === 'gunsEliminatedOrCaptured' || vc.kind === 'occupyGunHexes') && metricOf(obs, 'qualifyingGuns')?.current === 0) goal.required = null;
   if (vc.kind === 'exitVp' || vc.kind === 'exitForce') {
     const { map } = statics(env);
     const t = obs.targets.find((x) => x.id === 'exit');
