@@ -137,4 +137,21 @@ describe('scoreMoveAction', () => {
     expect(adv).not.toBeNull();
     expect(Number.isFinite(adv!)).toBe(true);
   });
+
+  it('does not score a step between two off-board hexes as leaving the map', () => {
+    // lma-10: the British enter from off-board hexes along row 11 (zK11 and zJ11 are off board, zK10 is on the map).
+    const lma = scenarioById('lma-10')!;
+    const { engine, state } = newGame(lma, 's', { los: 'grid' });
+    const side: SideId = 'br';
+    const moving = { ...state, ext: { ...state.ext, 'sk1.move': { units: [], hex: null, off: 'zK11' } } };
+    const env = engine.env(moving);
+    expect(statics(env).map.hex('zJ11')).toBeUndefined();
+    expect(statics(env).map.hex('zK10')).toBeDefined();
+    const p = mergeParams({ wCover: 0, wExposure: 0, wCohesion: 0 });
+    const along = scoreMoveAction(env, side, { type: 'move.step', side, decisionId: 'd', to: 'zJ11' }, p)!;
+    const enter = scoreMoveAction(env, side, { type: 'move.step', side, decisionId: 'd', to: 'zK10' }, p)!;
+    // One hex of movement gains at most one hex of progress.
+    expect(along).toBeLessThanOrEqual(p.wObjective);
+    expect(enter).toBeGreaterThan(along);
+  });
 });

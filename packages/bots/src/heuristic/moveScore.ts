@@ -60,8 +60,11 @@ function scoreStep(env: QueryEnv, side: SideId, units: PieceId[], from: HexId | 
   if (from !== null) {
     const before = gradient(env, objectives, from);
     if (before !== null) {
-      // Leaving the map is only legal where the scenario's exit rules allow it: that is the objective reached.
-      const after = onMap ? gradient(env, objectives, toHex) : -1;
+      // Leaving the map (from a map hex to an off-board one) is only legal where the scenario's exit rules allow it:
+      // that is the objective reached. A step between two off-board hexes (units entering along an off-board entry
+      // row) is not an exit: it is measured like any other step.
+      const leaving = !onMap && map.hex(from) !== undefined;
+      const after = leaving ? -1 : gradient(env, objectives, toHex);
       if (after !== null) progress = before - after;
     }
     // No gradient (every objective held, or none known): do not walk off a held objective hex, which keeps a
