@@ -10,7 +10,7 @@ import { DEFAULT_PARAMS2 } from '../src/heuristic2/params';
 import type { PathResult } from '../src/heuristic2/path';
 import { buildTurnPlan } from '../src/heuristic2/plan';
 import type { TurnPlan } from '../src/heuristic2/plan';
-import { firingUnits } from '../src/heuristic2/policy';
+import { GATED_FIRE_TYPES, firingUnits, pfphGate } from '../src/heuristic2/policy';
 import { assignRoles } from '../src/heuristic2/roles';
 import type { Assignment, RoleInput, StackInfo } from '../src/heuristic2/roles';
 import type { TurnBudget } from '../src/heuristic2/turns';
@@ -203,17 +203,22 @@ describe('turn plan', () => {
       scenario: sc,
       seed: 'd0',
       bots: seat(sc, br, bot, passBot),
-      stepCap: 200,
+      stepCap: 400,
       onDecision: (ev) => {
-        if (ev.side === br) view ??= ev.view;
+        // The first br decision after the plan exists in br's own turn (the setup decisions come before any unit is on
+        // the map).
+        if (ev.side === br && ev.view.attacker === br && (ev.view.phase === 'PFPh' || ev.view.phase === 'MPh')) view ??= ev.view;
       },
     });
+    expect(view).toBeDefined();
+    expect(plan!.key).toBe(`${view!.turn}|br`);
     expect(plan).toBeDefined();
     expect(plan!.key.endsWith('|br')).toBe(true);
     expect(plan!.tree.offensive).toBe(true);
     expect(plan!.posture).toBeNull();
     const { engine } = newGame(sc, 'd0', { los: 'grid' });
     const units = onMapUnits(view!, br, engine);
+    expect(units.length).toBeGreaterThan(0);
     const maneuver = plan!.assignments.filter((a) => a.role === 'maneuver');
     const inManeuver = units.filter((u) => plan!.byUnit.get(u)?.role === 'maneuver');
     expect(inManeuver.length).toBeGreaterThanOrEqual(0.5 * units.length);
@@ -321,6 +326,52 @@ describe('turn plan', () => {
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Smoke
+
+describe('Prep Fire gate (synthetic)', () => {
+  // A MANEUVER stack (squad M with leader L) and a SUPPORT stack (squad S holding the MG `S.mg`).
+  const env = {
+    state: {
+      pieces: {
+        M: { id: 'M', loc: { kind: 'hex', hex: 'a' } },
+        L: { id: 'L', loc: { kind: 'hex', hex: 'a' } },
+        S: { id: 'S', loc: { kind: 'hex', hex: 'b' } },
+        'S.mg': { id: 'S.mg', loc: { kind: 'held', by: 'S' } },
+        G: { id: 'G', loc: { kind: 'hex', hex: 'b' } },
+      },
+    },
+  } as never;
+  const maneuver: Assignment = { stack: stack('L,M', { units: ['L', 'M'], hex: 'a' }), role: 'maneuver', goalId: '0', goalHex: 'g', path: path(1) };
+  const support: Assignment = { stack: stack('G,S', { units: ['G', 'S'], hex: 'b' }), role: 'support', goalId: null, goalHex: null, path: null };
+  const plan = { byUnit: new Map([['M', maneuver], ['L', maneuver], ['S', support], ['G', support]]) } as unknown as TurnPlan;
+  const act = (type: string, body: Record<string, unknown>) => ({ type, ...body }) as unknown as Action;
+
+  it('counts firers, SW holders and directing leaders as firing units', () => {
+    expect(firingUnits(env, act('fire', { decl: { units: [], sw: ['S.mg'], target: 'x', directors: ['L'] } }))).toEqual(['L', 'S']);
+    expect(firingUnits(env, act('fire', { decl: { units: ['S'], sw: [], target: 'x', director: 'L' } }))).toEqual(['L', 'S']);
+    expect(firingUnits(env, act('fire.ordnance', { shot: { weapon: 'S.mg', target: 'x', director: 'L' } }))).toEqual(['L', 'S']);
+    expect(firingUnits(env, act('fire.ordnance', { shot: { weapon: 'G', target: 'x' } }))).toEqual(['G']);
+    expect(firingUnits(env, act('fire.pf', { pf: { unit: 'S', target: 'x', director: 'L' } }))).toEqual(['L', 'S']);
+    expect(firingUnits(env, act('fire.kindle', { loc: 'x', attempts: [{ unit: 'S', director: 'L' }, { unit: 'G' }] }))).toEqual(['G', 'L', 'S']);
+    expect(firingUnits(env, act('fire.extinguish', { loc: 'x', flame: 1, units: ['S'], director: 'L' }))).toEqual(['L', 'S']);
+    expect(firingUnits(env, act('move.start', { units: ['M'] }))).toEqual([]);
+  });
+
+  it('bars a fire directed by a MANEUVER leader and every gated type with a MANEUVER unit', () => {
+    const directed = act('fire', { decl: { units: ['S'], sw: [], target: 'x', directors: ['L'] } });
+    const alone = act('fire', { decl: { units: ['S'], sw: ['S.mg'], target: 'x' } });
+    const ordnance = act('fire.ordnance', { shot: { weapon: 'G', target: 'x' } });
+    const barred = [
+      directed,
+      act('fire.ordnance', { shot: { weapon: 'G', target: 'x', director: 'L' } }),
+      act('fire.pf', { pf: { unit: 'M', target: 'x' } }),
+      act('fire.kindle', { loc: 'x', attempts: [{ unit: 'M' }] }),
+      act('fire.extinguish', { loc: 'x', flame: 1, units: ['M'] }),
+    ];
+    const other = [act('move.start', { units: ['M'] }), act('endPhase', {})];
+    expect(pfphGate(env, plan, [alone, ordnance, ...barred, ...other])).toEqual([alone, ordnance, ...other]);
+    expect([...GATED_FIRE_TYPES].sort()).toEqual(['fire', 'fire.extinguish', 'fire.kindle', 'fire.ordnance', 'fire.pf']);
+  });
+});
 
 describe('heuristic2 with the turn plan', () => {
   it.each(['sk-s7', 'sk-s30'])('plays legal games on %s against random, both seatings', async (id) => {
