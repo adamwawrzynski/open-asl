@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { newGame, scenarioById } from '@asl/content';
 import { redactState } from '@asl/rules';
 import type { SideId } from '@asl/engine';
-import { checkEndpointUrl, decide, derivedSeed, remoteBot, rngFor } from '../src';
+import { REMOTE_PREFIX, checkEndpointUrl, decide, derivedSeed, isRecord, remoteBot, rngFor } from '../src';
 import { fakeBot, type FakeBot } from './fakeServer';
 
 const servers: FakeBot[] = [];
@@ -199,5 +199,40 @@ describe('remoteBot', () => {
     expect(checkEndpointUrl('https://bot.example')).toBeNull();
     expect(checkEndpointUrl('ftp://x')).not.toBeNull();
     expect(checkEndpointUrl('nonsense')).not.toBeNull();
+  });
+
+  it('refuses credentials, a query string and a fragment in an address, without echoing the password', async () => {
+    for (const bad of ['https://user:hunter2@bot.example/api', 'https://bot.example/api?key=abc', 'https://bot.example/api#frag', 'http://localhost:1/x?y=1']) {
+      const refused = checkEndpointUrl(bad);
+      expect(refused, bad).not.toBeNull();
+      expect(refused).not.toContain('hunter2');
+      expect(refused).toContain(bad.includes('hunter2') ? 'bot.example' : bad.replace(/[?#].*$/, ''));
+      await expect(remoteBot(bad)).rejects.toThrow(/./);
+    }
+    expect(checkEndpointUrl('https://bot.example/api/v1/')).toBeNull();
+  });
+
+  it('never follows a redirect', async () => {
+    const seen: (RequestRedirect | undefined)[] = [];
+    const fetchImpl: typeof fetch = async (_input, init) => {
+      seen.push(init?.redirect);
+      return new Response(JSON.stringify({ v: 1, id: 'h', name: 'H', version: '1', params: {}, paramsHash: 'x' }));
+    };
+    await remoteBot('https://bot.example/api', { fetchImpl });
+    expect(seen).toEqual(['error']);
+  });
+
+  it('rejects an answer larger than 256 KB, by its length header or by its body, naming the address', async () => {
+    const huge = JSON.stringify({ v: 1, id: 'h', name: 'H', version: '1', params: { pad: 'x'.repeat(300_000) }, paramsHash: 'x' });
+    await expect(remoteBot('https://bot.example/api', { fetchImpl: async () => new Response(huge) })).rejects.toThrow(/bot\.example.*too large/);
+    const lying: typeof fetch = async () => new Response('{}', { headers: { 'content-length': '999999' } });
+    await expect(remoteBot('https://bot.example/api', { fetchImpl: lying })).rejects.toThrow(/too large/);
+  });
+
+  it('exports the remote: prefix and a record check', () => {
+    expect(REMOTE_PREFIX).toBe('remote:');
+    expect(isRecord({})).toBe(true);
+    expect(isRecord([])).toBe(false);
+    expect(isRecord(null)).toBe(false);
   });
 });

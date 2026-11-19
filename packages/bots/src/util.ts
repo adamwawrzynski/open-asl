@@ -39,3 +39,49 @@ export function derivedSeed(seed: string, side: SideId, botId: string): string {
 export function rngFor(seed: string, side: SideId, botId: string): () => number {
   return mulberry32(parseInt(derivedSeed(seed, side, botId).slice(0, 8), 16));
 }
+
+/** Id prefix of every bot reached over HTTP (`remote:<id>`). */
+export const REMOTE_PREFIX = 'remote:';
+
+export const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** Thrown by `readTextLimited` when a body is longer than the limit. */
+export class BodyTooLargeError extends Error {
+  constructor(readonly limit: number) {
+    super(`more than ${Math.round(limit / 1024)} KB`);
+  }
+}
+
+/**
+ * The body of `res` as text, refusing one longer than `maxBytes`: the `content-length` header is checked first, then
+ * the bytes read (a server may lie or stream without a length). Throws `BodyTooLargeError`.
+ */
+export async function readTextLimited(res: Response, maxBytes: number): Promise<string> {
+  const declared = Number(res.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > maxBytes) throw new BodyTooLargeError(maxBytes);
+  if (!res.body) {
+    const text = await res.text();
+    if (new TextEncoder().encode(text).length > maxBytes) throw new BodyTooLargeError(maxBytes);
+    return text;
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let total = 0;
+  let text = '';
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      void reader.cancel().catch(() => {});
+      throw new BodyTooLargeError(maxBytes);
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+  return text + decoder.decode();
+}
+
+/** `raw` for messages: a password in `user:pass@` is masked, so an address can be named without leaking it. */
+export function displayAddress(raw: string): string {
+  return raw.replace(/\/\/[^/?#]*@/, '//***@');
+}

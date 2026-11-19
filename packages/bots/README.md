@@ -62,7 +62,9 @@ Answer: `{}`. Sent without waiting when the game ends or the session is dropped.
 ### Addresses and CORS
 
 `https:` addresses work from any page; `http:` only for `localhost` and `127.0.0.1` (browsers block other plain-http
-requests as mixed content). The web app calls the bot from the player's browser, so the server must answer `OPTIONS`
+requests as mixed content). An address must not contain a user name or password, a query string or a fragment (send a key
+with the `headers` option). Requests never follow redirects (`redirect: 'error'`), and an answer larger than 256 KB is an
+error. The web app calls the bot from the player's browser, so the server must answer `OPTIONS`
 preflight requests and send:
 
 ```
@@ -91,6 +93,11 @@ to the address the player entered, so only add bots you trust.
 - `v` must be `1`; `id` matches `^[a-z0-9._-]{1,40}$`; `level` is `easy`, `medium` or `hard`.
 - `endpoint` may be relative; it is resolved against the manifest's address.
 - An invalid entry is skipped; the reasons are in the `warnings` property of the returned array.
+- The bot list address follows the same rules as a bot address (https, or http on localhost; no credentials, query or
+  fragment). Fetching it has a time limit (30 s by default, `timeoutMs`; `signal` aborts it), does not follow redirects, and
+  the list may not be larger than 1 MB.
+- A bot list that is not on this machine may not list `localhost` / `127.0.0.1` endpoints (they are skipped with a warning);
+  a list served from `http://localhost` may.
 
 ## Recorded game file contract
 

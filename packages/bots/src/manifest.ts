@@ -1,6 +1,7 @@
 import type { BotRuntime } from './types';
 import { registerBot } from './registry';
-import { checkEndpointUrl, remoteBot, type RemoteOptions } from './remote';
+import { DEFAULT_REMOTE_TIMEOUT_MS, checkEndpointUrl, isLocalUrl, remoteBot, type RemoteOptions } from './remote';
+import { BodyTooLargeError, REMOTE_PREFIX, displayAddress, isRecord, readTextLimited } from './util';
 
 export type BotLevel = 'easy' | 'medium' | 'hard';
 
@@ -31,7 +32,8 @@ export interface WithWarnings {
 const ID_PATTERN = /^[a-z0-9._-]{1,40}$/;
 const LEVELS: readonly string[] = ['easy', 'medium', 'hard'];
 
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+/** The most a bot list may weigh. */
+export const MAX_MANIFEST_BYTES = 1024 * 1024;
 
 /** `url` as an absolute address: a relative one is taken against the page the code runs in, when there is one. */
 function absolute(url: string): URL {
@@ -54,6 +56,8 @@ function parseEntry(raw: unknown, manifestUrl: URL): ManifestEntry | string {
   }
   const refused = checkEndpointUrl(resolved);
   if (refused) return `"${id}": ${refused}`;
+  // A bot list on the internet must not point the player's browser at services on their own machine.
+  if (isLocalUrl(new URL(resolved)) && !isLocalUrl(manifestUrl)) return `"${id}": a bot list that is not on this machine may not list a local address (${displayAddress(resolved)})`;
   const scenarios = isRecord(supports) && Array.isArray(supports['scenarios']) ? supports['scenarios'].filter((s): s is string => typeof s === 'string') : undefined;
   const ratings = isRecord(rating)
     ? {
@@ -77,18 +81,38 @@ function parseEntry(raw: unknown, manifestUrl: URL): ManifestEntry | string {
 
 /**
  * Fetches a manifest and returns its valid entries (relative `endpoint`s are resolved against the manifest's
- * address). An entry that is malformed, has a bad id or an endpoint that is not allowed is skipped; the returned
- * array's `warnings` say why. A manifest that cannot be fetched or has another `v` rejects.
+ * address). An entry that is malformed, has a bad id or an endpoint that is not allowed (including a local one from a
+ * list that is not local itself) is skipped; the returned array's `warnings` say why. A manifest address that is not
+ * allowed (same rules as a bot address), one that cannot be fetched in `timeoutMs` (default 30 s), is redirected, is
+ * larger than 1 MB or has another `v` rejects. `signal` aborts the request early.
  */
-export async function loadManifest(url: string, fetchImpl: typeof fetch = fetch): Promise<ManifestEntry[] & WithWarnings> {
-  const manifestUrl = absolute(url);
+export async function loadManifest(
+  url: string,
+  fetchImpl: typeof fetch = fetch,
+  opts: { timeoutMs?: number; signal?: AbortSignal } = {},
+): Promise<ManifestEntry[] & WithWarnings> {
+  let manifestUrl: URL;
+  try {
+    manifestUrl = absolute(url);
+  } catch {
+    throw new Error(`Bot list address "${displayAddress(url)}" is not a valid URL`);
+  }
+  const refused = checkEndpointUrl(manifestUrl.href);
+  if (refused) throw new Error(`Bot list address: ${refused}`);
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_REMOTE_TIMEOUT_MS;
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
   let raw: unknown;
   try {
-    const res = await fetchImpl(manifestUrl.href);
+    const res = await fetchImpl(manifestUrl.href, { signal, redirect: 'error' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    raw = await res.json();
+    raw = JSON.parse(await readTextLimited(res, MAX_MANIFEST_BYTES));
   } catch (e) {
-    throw new Error(`Could not load the bot list ${manifestUrl.href}: ${e instanceof Error ? e.message : String(e)}`);
+    let why = e instanceof Error ? e.message : String(e);
+    if (opts.signal?.aborted) why = 'aborted';
+    else if (timeout.aborted) why = `timed out after ${timeoutMs} ms`;
+    else if (e instanceof BodyTooLargeError) why = `the list is too large (${e.message})`;
+    throw new Error(`Could not load the bot list ${manifestUrl.href}: ${why}`);
   }
   if (!isRecord(raw) || raw['v'] !== 1) throw new Error(`${manifestUrl.href}: unsupported manifest version (expected v: 1)`);
   if (!Array.isArray(raw['bots'])) throw new Error(`${manifestUrl.href}: "bots" must be a list`);
@@ -125,7 +149,7 @@ export async function registerManifestBots(entries: ManifestEntry[], opts: Remot
     const listed = entry.supports?.scenarios;
     const bot: BotRuntime = {
       ...r.value,
-      id: `remote:${entry.id}`,
+      id: `${REMOTE_PREFIX}${entry.id}`,
       name: manifestLabel(entry),
       // The manifest may narrow what the bot's own /describe allows.
       supports: listed ? (scenario, side) => listed.includes(scenario.id) && r.value.supports(scenario, side) : r.value.supports,
