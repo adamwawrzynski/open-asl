@@ -4,7 +4,7 @@ import { fixturesFor } from '@asl/content';
 import { scenarioRuleset, type ScenarioDef } from '@asl/rules';
 import { ModelPicker } from '../match/ModelPicker';
 import { readComputerBot, writeComputerBot } from '../ai/remoteBots';
-import { ARENA_SCENARIOS, arenaPath, newArenaSeed } from '../match/arenaSetup';
+import { ARENA_SCENARIOS, arenaSetupPath } from '../match/arenaSetup';
 import { COMPUTER_AVAILABLE, COMPUTER_NAME, RANDOM_SIDE, computerSides, rankFor, type Competition, type MatchMode, type MatchVisibility, type Pace } from '@asl/platform';
 import { useMember } from '../auth/AuthProvider';
 import { api, errorOf } from '../firebase';
@@ -134,11 +134,11 @@ export function DeployPanel({ scenario, challengeUid }: { scenario: ScenarioDef;
         {humanChoices.length > 0 && <p className="deploy-note mode-note">{computerVisibility === 'public' ? `Public games against ${COMPUTER_NAME} get an after action report and show on your service record.` : `A private game against ${COMPUTER_NAME} gets no report and stays off your record.`}</p>}
         <span className="mode-cta">{busy && mode === 'computer' ? 'Opening the table…' : humanChoices.length ? `Start vs ${COMPUTER_NAME} ▶` : 'Not available'}</span>
       </div>}
-      {canWatchBots && <button className="mode-card" disabled={busy} onClick={() => navigate(arenaPath({ scenario, seed: newArenaSeed(), bots: ['random', 'random'] }))}>
+      {canWatchBots && <button className="mode-card" disabled={busy} onClick={() => navigate(arenaSetupPath(scenario))}>
         <span className="mode-kicker">Watch</span>
         <b>Two computers</b>
-        <p>{COMPUTER_NAME} plays both the {sideName(scenario.sides[0]!.side)} and the {sideName(scenario.sides[1]!.side)}, and you watch at the pace you choose. Nothing is saved or rated.</p>
-        <span className="mode-cta">Watch the computers ▶</span>
+        <p>Choose which computer plays the {sideName(scenario.sides[0]!.side)} and which the {sideName(scenario.sides[1]!.side)}, then watch at the pace you choose. Nothing is saved or rated.</p>
+        <span className="mode-cta">Choose the computers ▶</span>
       </button>}
       <button className={`mode-card ${mode === 'person' ? 'on' : ''}`} disabled={busy} onClick={() => setMode(mode === 'person' ? null : 'person')}>
         <span className="mode-kicker">Online</span>

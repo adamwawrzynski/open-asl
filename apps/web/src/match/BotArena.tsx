@@ -9,7 +9,7 @@ import { GameScreen } from '../GameScreen';
 import { useLocalGame, type Session } from '../game/session';
 import { ModelPicker } from './ModelPicker';
 import { buildArenaReport } from './arenaReport';
-import { ARENA_SCENARIOS, arenaFromParams, arenaPath, newArenaSeed, type ArenaSetup } from './arenaSetup';
+import { ARENA_SCENARIOS, arenaFromParams, arenaPath, newArenaSeed, readArenaBots, writeArenaBots, type ArenaSetup } from './arenaSetup';
 
 const SPEEDS: { id: ComputerSpeed; label: string }[] = [
   { id: 'slow', label: 'Slow' },
@@ -36,16 +36,26 @@ export function BotArena() {
 
 function ArenaPicker() {
   const navigate = useNavigate();
-  const [scenarioId, setScenarioId] = useState(ARENA_SCENARIOS[0]?.id ?? '');
-  const [bots, setBots] = useState<[string, string]>(['random', 'random']);
+  const [params] = useSearchParams();
+  // The lobby sends the member here with its scenario in the address (`?scenario=`); an unknown id is ignored.
+  const [scenarioId, setScenarioId] = useState(() => {
+    const asked = params.get('scenario');
+    return ARENA_SCENARIOS.find((s) => s.id === asked)?.id ?? ARENA_SCENARIOS[0]?.id ?? '';
+  });
+  const [bots, setBots] = useState<[string, string]>(readArenaBots);
   const [seed, setSeed] = useState('');
   const scenario = ARENA_SCENARIOS.find((s) => s.id === scenarioId) ?? ARENA_SCENARIOS[0];
   if (!scenario) return null;
+  const pickBot = (i: 0 | 1, id: string) => {
+    const next: [string, string] = i === 0 ? [id, bots[1]] : [bots[0], id];
+    setBots(next);
+    writeArenaBots(next);
+  };
   const start = () => navigate(arenaPath({ scenario, seed: seed.trim() || newArenaSeed(), bots }));
   const botPicker = (i: 0 | 1) => (
     <div className="gate-form">
       <span className="option-label">{scenario.sides[i]!.name}</span>
-      <ModelPicker value={bots[i]} side={scenario.sides[i]!.side} scenarioId={scenario.id} onChange={(id) => setBots((b) => (i === 0 ? [id, b[1]] : [b[0], id]))} />
+      <ModelPicker value={bots[i]} side={scenario.sides[i]!.side} scenarioId={scenario.id} onChange={(id) => pickBot(i, id)} />
     </div>
   );
   return (

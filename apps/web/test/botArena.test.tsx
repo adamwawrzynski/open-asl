@@ -2,10 +2,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act as reactAct, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { MemoryRouter, useLocation } from 'react-router';
 import { scenarioById } from '@asl/content';
-import { arenaFromParams, arenaPath } from '../src/match/arenaSetup';
+import { ARENA_SCENARIOS, arenaFromParams, arenaPath, arenaSetupPath, readArenaBots, ARENA_BOTS_KEY } from '../src/match/arenaSetup';
+import { BotArena } from '../src/match/BotArena';
 import { useLocalGame, type Session } from '../src/game/session';
 import { useComputerOpponent } from '../src/ai';
+
+// The real board needs the whole game screen; the picker tests only care where Start leads.
+vi.mock('../src/GameScreen', () => ({ GameScreen: () => null }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -26,6 +31,130 @@ describe('the bot arena address', () => {
     expect(arenaFromParams(new URLSearchParams('scenario=sk-s7&a=remote:rl1&b=remote:'))!.bots).toEqual(['remote:rl1', 'remote:']);
     // Object.prototype members are not bots.
     expect(arenaFromParams(new URLSearchParams('scenario=sk-s7&a=toString'))!.bots).toEqual(['random', 'random']);
+  });
+});
+
+describe('the arena setup address', () => {
+  it('a scenario-only address does not describe a game, so the picker is shown', () => {
+    expect(arenaFromParams(new URLSearchParams('scenario=sk-s7'))).toBeNull();
+    expect(arenaFromParams(new URLSearchParams('scenario=sk-s7&seed='))).toBeNull();
+  });
+
+  it('arenaSetupPath names the scenario and nothing else', () => {
+    const sc = ARENA_SCENARIOS[1] ?? ARENA_SCENARIOS[0]!;
+    const url = new URL(`http://x${arenaSetupPath(sc)}`);
+    expect(url.pathname).toBe('/app/bots');
+    expect([...url.searchParams.entries()]).toEqual([['scenario', sc.id]]);
+    expect(arenaFromParams(url.searchParams)).toBeNull();
+  });
+});
+
+describe('the last chosen bots', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    localStorage.clear();
+  });
+
+  it('default to random against random', () => {
+    localStorage.clear();
+    expect(readArenaBots()).toEqual(['random', 'random']);
+  });
+
+  it('are restored when both are known, a remote one that is not connected yet included', () => {
+    localStorage.setItem(ARENA_BOTS_KEY, JSON.stringify(['pass', 'remote:rl1']));
+    expect(readArenaBots()).toEqual(['pass', 'remote:rl1']);
+  });
+
+  it('fall back to the default per seat for an unknown id, and altogether for corrupt storage', () => {
+    localStorage.setItem(ARENA_BOTS_KEY, JSON.stringify(['ghost', 'pass']));
+    expect(readArenaBots()).toEqual(['random', 'pass']);
+    localStorage.setItem(ARENA_BOTS_KEY, JSON.stringify(['toString', 7]));
+    expect(readArenaBots()).toEqual(['random', 'random']);
+    for (const bad of ['{not json', '"pass"', '{"a":1}', 'null', '[]']) {
+      localStorage.setItem(ARENA_BOTS_KEY, bad);
+      expect(readArenaBots()).toEqual(['random', 'random']);
+    }
+  });
+
+  it('do not crash when storage throws', () => {
+    vi.stubGlobal('localStorage', { getItem: () => { throw new Error('denied'); }, setItem: () => { throw new Error('denied'); } });
+    expect(readArenaBots()).toEqual(['random', 'random']);
+  });
+});
+
+describe('the arena picker', () => {
+  let host: HTMLElement;
+  let pickerRoot: Root;
+  let here = '';
+  function Where() {
+    const l = useLocation();
+    here = l.pathname + l.search;
+    return null;
+  }
+  beforeEach(() => {
+    localStorage.clear();
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    pickerRoot = createRoot(host);
+  });
+  afterEach(() => {
+    reactAct(() => pickerRoot.unmount());
+    host.remove();
+    localStorage.clear();
+  });
+  const show = (url: string) =>
+    reactAct(() => pickerRoot.render(createElement(MemoryRouter, { initialEntries: [url] }, createElement(BotArena), createElement(Where))));
+  const scenarioSelect = () => host.querySelector<HTMLSelectElement>('label select')!;
+  const botSelects = () => [...host.querySelectorAll<HTMLSelectElement>('select[aria-label="Bot"]')];
+  const choose = (el: HTMLSelectElement, value: string) =>
+    reactAct(async () => {
+      el.value = value;
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  const click = (text: string) =>
+    reactAct(async () => void [...host.querySelectorAll('button')].find((b) => b.textContent?.includes(text))!.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+
+  it('preselects the scenario named by ?scenario= and does not start a game', async () => {
+    const other = ARENA_SCENARIOS[ARENA_SCENARIOS.length - 1]!;
+    expect(other.id).not.toBe(ARENA_SCENARIOS[0]!.id);
+    await show(`/app/bots?scenario=${other.id}`);
+    expect(scenarioSelect().value).toBe(other.id);
+    expect(host.textContent).toContain('Watch the computers play');
+    expect(botSelects()).toHaveLength(2);
+  });
+
+  it('ignores an unknown scenario id and starts with the first one', async () => {
+    await show('/app/bots?scenario=nope');
+    expect(scenarioSelect().value).toBe(ARENA_SCENARIOS[0]!.id);
+  });
+
+  it('starts with the first scenario when nothing is asked for', async () => {
+    await show('/app/bots');
+    expect(scenarioSelect().value).toBe(ARENA_SCENARIOS[0]!.id);
+    expect(botSelects().map((s) => s.value)).toEqual(['random', 'random']);
+  });
+
+  it('restores the last chosen bots and remembers the new ones on Start', async () => {
+    localStorage.setItem(ARENA_BOTS_KEY, JSON.stringify(['pass', 'remote:gone']));
+    await show('/app/bots?scenario=sk-s7');
+    expect(botSelects().map((s) => s.value)).toEqual(['pass', 'remote:gone']);
+    expect(host.textContent).toContain('remote:gone (not connected)');
+    await choose(botSelects()[1]!, 'random');
+    await click('Start watching');
+    expect(JSON.parse(localStorage.getItem(ARENA_BOTS_KEY)!)).toEqual(['pass', 'random']);
+    expect(here).toMatch(/^\/app\/bots\?.*scenario=sk-s7.*a=pass.*b=random/);
+  });
+
+  it('still starts when storage throws', async () => {
+    const real = Storage.prototype.setItem;
+    Storage.prototype.setItem = () => { throw new Error('denied'); };
+    try {
+      await show('/app/bots?scenario=sk-s7');
+      await click('Start watching');
+      expect(here).toMatch(/a=random&b=random/);
+    } finally {
+      Storage.prototype.setItem = real;
+    }
   });
 });
 
