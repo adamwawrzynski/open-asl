@@ -107,6 +107,18 @@ function routeOf(ctx: H2Context, plan: TurnPlan, vehicle: PieceId, from: HexId, 
   return findPath(env, side, { ...q, enemies }, p);
 }
 
+/**
+ * Verb `afv`: the vehicle is close enough to a visible enemy stack (within `pAfvSupportRange`) to fire its main armament
+ * from where it stands, so it goes no nearer (hull-down support instead of a charge into the enemy's guns).
+ */
+function inStandoff(ctx: H2Context, plan: TurnPlan, here: HexId): boolean {
+  if (!plan.active.leaves.some((l) => l.verb === 'afv') || !isMapHex(ctx.env, here)) return false;
+  const near = nearestEnemy(ctx, here);
+  const a = cubeOf(ctx.env, here);
+  const b = near ? cubeOf(ctx.env, near.hex) : null;
+  return !!a && !!b && cubeDistance(a, b) <= ctx.p.pAfvSupportRange;
+}
+
 /** Whether the stop rule keeps a vehicle at the start of `path` from entering its first hex (the threat of the hex exceeds the limit). */
 function tooHot(ctx: H2Context, plan: TurnPlan, path: PathResult): boolean {
   const next = path.hexes[1];
@@ -154,6 +166,7 @@ function startVehicle(ctx: H2Context, plan: TurnPlan, legal: Action[]): Action |
     if (!path.reachable || (path.hexes.length < 2 && !exitHere(plan, from))) continue;
     // A move that would stop at once (the first hex draws too much fire) is not started.
     if (path.hexes.length > 1 && tooHot(ctx, plan, path)) continue;
+    if (inStandoff(ctx, plan, from)) continue;
     cands.push({ a, rank: role === 'maneuver' ? 1 : 2, turns: path.turnsNeeded, id });
   }
   cands.sort((x, y) => x.rank - y.rank || x.turns - y.turns || cmp(x.id, y.id));
@@ -338,6 +351,7 @@ function moveVehicle(ctx: H2Context, plan: TurnPlan, legal: Action[], ms: MoveSt
   let go = next !== null;
   if (go && !entering && !friends.has(here)) {
     if (path && tooHot(ctx, plan, path)) go = false;
+    if (inStandoff(ctx, plan, here)) go = false;
   }
   // Not into a hex that holds a friendly vehicle with too few MP left to leave it again: a move cannot end there (one
   // vehicle per side per hex at the end of the MPh), and only `vmove.wreck` would resolve the clash.

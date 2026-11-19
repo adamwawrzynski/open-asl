@@ -142,7 +142,7 @@ const byKey = (a: StackInfo, b: StackInfo): number => (a.key < b.key ? -1 : a.ke
  *     key, until `ceil(demand × pManeuverSurplus)` are MANEUVER; with verb `afv` vehicles are never MANEUVER;
  *  3. all in (`ownMphLeft ≤ pAllInTurns`): every other stack with `turnsNeeded ≤ 1` is MANEUVER (with verb `afv` still
  *     no vehicle);
- *  4. SUPPORT: the other stacks that see a blocker; when blockers are seen and SUPPORT has less than `pMinSupportShare`
+ *  4. SUPPORT: the other stacks that see a blocker (with verb `afv` a vehicle only one within `pAfvSupportRange`); when blockers are seen and SUPPORT has less than `pMinSupportShare`
  *     of the FP (of the unbroken stacks), MANEUVER stacks that see a blocker become SUPPORT, highest `fp / mf` first,
  *     while MANEUVER keeps at least `demand` stacks (never all in);
  *  5. everything else RESERVE, following the goal hex of the nearest MANEUVER stack.
@@ -189,7 +189,13 @@ export function assignRoles(input: RoleInput, p: Heuristic2Params): Assignment[]
   }
 
   // 4. support
-  const sees = (s: StackInfo): boolean => (blockerLos.get(s.key)?.length ?? 0) > 0;
+  // With verb `afv` a vehicle supports only when a blocker it sees is near enough for its main armament to be worth firing
+  // from where it stands; otherwise it stays free to move (it cannot move after Prep Fire).
+  const sees = (s: StackInfo): boolean => {
+    const seen = blockerLos.get(s.key) ?? [];
+    if (verb !== 'afv' || s.vehicle === null || !input.dist) return seen.length > 0;
+    return seen.some((h) => input.dist!(s.hex, h) <= p.pAfvSupportRange);
+  };
   let supportFp = 0;
   for (const s of stacks) {
     if (!role.has(s.key) && sees(s)) {

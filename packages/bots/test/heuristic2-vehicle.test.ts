@@ -113,11 +113,9 @@ describe('sk-s30 armour exits', () => {
 });
 
 describe('demo-armor moves vehicles', () => {
-  // BLOCKED (reported): the plan makes every demo-armor am vehicle SUPPORT (verb `afv`: never MANEUVER; they see the
-  // blockers, hence not RESERVE), and the stack's SUPPORT vehicles prep fire every turn, so `vmove.start` is never legal
-  // (measured: 0 vehicle moves in 10 of 10 seeds). Moving them needs a role change in `plan.ts` / `roles.ts`, outside
-  // this lane; the assertion stays as the spec has it.
-  it.skip('the am side starts at least one vehicle move', async () => {
+  // Needs the demo-armor vehicles not to be SUPPORT at every turn (roles.ts `pAfvSupportRange`): SUPPORT vehicles prep fire and
+  // then cannot start a move.
+  it('the am side starts at least one vehicle move', async () => {
     const m = await play('demo-armor', 'am');
     expect(m.sides['am']!.vmoveStarts).toBeGreaterThanOrEqual(1);
   }, 120_000);
