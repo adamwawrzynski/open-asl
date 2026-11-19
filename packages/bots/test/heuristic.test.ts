@@ -4,7 +4,8 @@ import { redactState } from '@asl/rules';
 import type { ScenarioDef } from '@asl/rules';
 import type { Action, GameResult, GameState, SideId } from '@asl/engine';
 import { BOT_CHOICES, decide, findBot, heuristicBot, isEndAction, makeHeuristicBot, randomBot, rngFor } from '../src';
-import type { BotChoose, BotRuntime, BotSession } from '../src';
+import type { BotRuntime, BotSession } from '../src';
+import { attackerOf, playMatch } from './harness';
 
 const STEP_CAP = 6000;
 const SK_SCENARIOS = scenariosOfRuleset('starter-kit', PLAYABLE_SCENARIOS);
@@ -17,52 +18,23 @@ interface Played {
   watched: { action: Action; turn: number; phase: string; endLegal: boolean }[];
 }
 
-/** The side whose victory conditions drive the scenario (the attacker); the first side to move when none names one. */
-function attackerOf(sc: ScenarioDef): SideId {
-  for (const v of sc.victory) {
-    if ('side' in v && typeof v.side === 'string') return v.side;
-  }
-  return sc.firstSide;
-}
-
 /**
- * Play one game through `decide` (the bot sees the redacted view; `legal` comes from the real state). Every chosen
- * action must pass `engine.validate`. `views` (when given) receives every view handed to a session of `watch`.
+ * Play one game through the shared harness (one RNG per side, every chosen action validated). `views` (when given)
+ * receives every decision's view and real state; `watched` collects the actions `watch` chose.
  */
 async function play(sc: ScenarioDef, seed: string, bots: Record<SideId, BotRuntime>, watch?: SideId, views?: (side: SideId, view: GameState, real: GameState) => void): Promise<Played> {
-  const { engine, state: s0 } = newGame(sc, seed, { los: 'grid' });
-  const sessions = new Map<SideId, BotSession>();
-  // One RNG per (game, side), reused for every decision (a fresh one per decision repeats the same first values).
-  const rands = new Map<SideId, () => number>();
-  for (const s of sc.sides) {
-    const bot = bots[s.side]!;
-    const inner = await bot.start({ scenario: sc, side: s.side, engine, seed });
-    sessions.set(s.side, inner);
-    rands.set(s.side, rngFor(seed, s.side, bot.id));
-  }
-  let state = s0;
-  const actions: Action[] = [];
   const watched: Played['watched'] = [];
-  let steps = 0;
-  while (!state.result && steps < STEP_CAP) {
-    const side = engine.currentDecision(state)!.owner;
-    const session = sessions.get(side)!;
-    const real = state;
-    const spy: BotSession = views
-      ? { choose: (req: BotChoose) => (views(side, req.view, real), session.choose(req)), dispose: () => session.dispose() }
-      : session;
-    const legal = engine.legalActions(state, side);
-    const a = await decide(engine, state, side, spy, { rand: rands.get(side)! });
-    expect(a).not.toBeNull();
-    const err = engine.validate(state, a!);
-    if (err !== null) throw new Error(`${sc.id} step ${steps}: ${a!.type} by ${side} is illegal: ${err}`);
-    if (side === watch) watched.push({ action: a!, turn: state.turn, phase: state.phase, endLegal: legal.some(isEndAction) });
-    actions.push(a!);
-    state = engine.submit(state, a!).state;
-    steps++;
-  }
-  for (const s of sessions.values()) s.dispose();
-  return { actions, steps, result: state.result, watched };
+  const m = await playMatch({
+    scenario: sc,
+    seed,
+    bots,
+    stepCap: STEP_CAP,
+    onDecision: (ev) => {
+      views?.(ev.side, ev.view, ev.real);
+      if (ev.side === watch) watched.push({ action: ev.action, turn: ev.real.turn, phase: ev.real.phase, endLegal: ev.legal.some(isEndAction) });
+    },
+  });
+  return { actions: m.actions, steps: m.steps, result: m.capped ? null : { winner: m.winner, reason: m.reason ?? '' }, watched };
 }
 
 describe('heuristic bot: registry and description', () => {
