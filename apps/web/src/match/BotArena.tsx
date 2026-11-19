@@ -79,6 +79,9 @@ function ArenaPicker() {
           <button className="primary" onClick={start}>
             Start watching ▶
           </button>
+          <Link to="/app/bots/replay" className="btn">
+            Replay a recorded game
+          </Link>
           <Link to="/app" className="btn">
             Back to the lobby
           </Link>

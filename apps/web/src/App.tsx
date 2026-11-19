@@ -4,6 +4,7 @@ import { RequireMember, Splash } from './auth/RequireMember';
 import { playSfx } from './audio/engine';
 import { InviteListener } from './invites/InviteListener';
 import { BotArena } from './match/BotArena';
+import { BotReplay } from './match/BotReplay';
 import { MatchRoute } from './match/MatchRoute';
 import { Landing } from './pages/landing/Landing';
 import { Login } from './pages/Login';
@@ -65,6 +66,7 @@ export function App() {
           <Route path="profile/:uid" element={<ProfileRedirect />} />
           <Route path="match/:id" element={<MatchRoute />} />
           <Route path="bots" element={<BotArena />} />
+          <Route path="bots/replay" element={<BotReplay />} />
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

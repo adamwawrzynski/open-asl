@@ -1879,3 +1879,9 @@ button.google:hover:not(:disabled) { filter: none; background: #f2f2f2; }
 .peek-fort { display: flex; align-items: center; gap: 5px; font-size: 11.5px; margin-top: 2px; }
 .peek-fort.hidden { opacity: 0.8; font-style: italic; }
 .peek-fort img { border-radius: 2px; }
+
+/* Replay of recorded bot games (BotReplay): the problems found in the file and the list of games. */
+.replay-problems { margin: 8px 0; padding: 8px 12px; border: 1px solid var(--line-hi); border-radius: 6px; text-align: left; }
+.replay-problems ul, .replay-list { margin: 6px 0 0; padding: 0; list-style: none; }
+.replay-list { max-height: 50vh; overflow: auto; }
+.replay-entry { display: block; width: 100%; margin: 4px 0; text-align: left; }
