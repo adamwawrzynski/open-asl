@@ -34,10 +34,14 @@ describe('mergeParams2', () => {
     expect(DEFAULT_PARAMS2.pBlockerRangeFactor).toBe(2);
     expect(DEFAULT_PARAMS2.pVehicleRange).toBe(6);
     expect(mergeParams2({ pMinDemand: 2 }).pMinDemand).toBe(2);
-    expect(Object.keys(DEFAULT_PARAMS2)).toHaveLength(40);
+    expect(Object.keys(DEFAULT_PARAMS2)).toHaveLength(41);
     expect(DEFAULT_PARAMS2.fireEndBelow).toBe(0.3);
     expect(DEFAULT_PARAMS2.pDefFireEndBelow).toBe(0.15);
     expect(mergeParams2({ pDefFireEndBelow: 0.2 }).pDefFireEndBelow).toBe(0.2);
+    // The defender reads the attacker's achieved reversible goals (1, the fixed behaviour) or drops them (0, the pre-fix one).
+    expect(DEFAULT_PARAMS2.pDefKeepAchieved).toBe(1);
+    expect(mergeParams2({ pDefKeepAchieved: 0 }).pDefKeepAchieved).toBe(0);
+    expect(mergeParams2({ pDefKeepAchieved: true as unknown as number }).pDefKeepAchieved).toBe(1);
   });
 });
 
@@ -45,8 +49,8 @@ describe('registry', () => {
   it('registers heuristic2', () => {
     expect(findBot('heuristic2')).toBe(heuristic2Bot);
     expect(heuristic2Bot.id).toBe('heuristic2');
-    expect(heuristic2Bot.name).toBe('Heuristic 2 (maneuver-first)');
-    expect(heuristic2Bot.version).toBe('2.0');
+    expect(heuristic2Bot.name).toBe('Heuristic 2.1 (maneuver-first, defender fix)');
+    expect(heuristic2Bot.version).toBe('2.1');
     expect(heuristic2Bot.describe().params).toEqual(DEFAULT_PARAMS2);
     expect(makeHeuristic2Bot({ wFire: 2 }).describe().paramsHash).not.toBe(heuristic2Bot.describe().paramsHash);
     for (const over of [{ pMinDemand: 2 }, { pBlockerRangeFactor: 1 }, { pVehicleRange: 4 }]) {

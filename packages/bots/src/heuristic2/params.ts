@@ -46,6 +46,13 @@ export interface Heuristic2Params {
    * defensive shot with an outcome value below 0.5 (diagnosis M1-heuristic2-defender, C1).
    */
   pDefFireEndBelow: number;
+  /**
+   * 1: the defender reads the attacker's goal tree with the achieved reversible leaves kept (an achieved Control /
+   * presence / ... goal can still be undone, so the posture stays `hold` and its goal hexes stay). 0: the achieved leaves
+   * are dropped, as Heuristic 2.0 did before the defender fix (once the goal holds the posture falls through to `clear`).
+   * A number (0 or 1) rather than a boolean so the parameter set keeps one kind of tunable for the optimiser.
+   */
+  pDefKeepAchieved: number;
   /** Weight of breaking a target. */
   wBreak: number;
   /** Weight of pinning a target. */
@@ -121,6 +128,7 @@ export const DEFAULT_PARAMS2: Heuristic2Params = {
   wFire: 1.0,
   fireEndBelow: 0.3,
   pDefFireEndBelow: 0.15,
+  pDefKeepAchieved: 1,
   wBreak: 1.0,
   wPin: 0.5,
   wKill: 1.2,

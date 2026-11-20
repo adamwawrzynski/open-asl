@@ -37,17 +37,18 @@ const byStr = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
  * attacker has already achieved stay (except `exit`, which cannot be undone): the defender can still take the goal
  * back, so an achieved goal must neither flip the posture to `clear` nor drop its goal hexes.
  */
-function opponentLeaves(opponent: GoalTree): Goal[] {
-  return selectActive(opponent, () => 1, new Set(), 0, true).leaves;
+function opponentLeaves(opponent: GoalTree, keepAchieved: boolean): Goal[] {
+  return selectActive(opponent, () => 1, new Set(), 0, keepAchieved).leaves;
 }
 
 /**
  * The posture against `opponent`: `exit` when an active leaf (unit cost) has verb `exit`; else `clear` when every
  * active leaf verb is `clear`, `afv` or `killCvp` (or there is none: only vetoes, or an exit already achieved); else
- * `hold`. An achieved Control / presence / ... leaf counts as active (see `opponentLeaves`).
+ * `hold`. An achieved Control / presence / ... leaf counts as active (see `opponentLeaves`), unless `keepAchieved` is
+ * false (`pDefKeepAchieved` 0: Heuristic 2.0, which dropped it).
  */
-export function defenderPosture(opponent: GoalTree): Posture {
-  const leaves = opponentLeaves(opponent);
+export function defenderPosture(opponent: GoalTree, keepAchieved = true): Posture {
+  const leaves = opponentLeaves(opponent, keepAchieved);
   if (leaves.some((l) => l.verb === 'exit')) return 'exit';
   if (leaves.every((l) => CLEAR_VERBS.has(l.verb))) return 'clear';
   return 'hold';
@@ -182,9 +183,10 @@ export function defendAssignments(
   budget: TurnBudget,
   p: Heuristic2Params,
 ): DefendResult {
-  const posture = defenderPosture(opponent);
+  const keepAchieved = p.pDefKeepAchieved !== 0;
+  const posture = defenderPosture(opponent, keepAchieved);
   const opp = opponent.side;
-  const leaves = opponentLeaves(opponent);
+  const leaves = opponentLeaves(opponent, keepAchieved);
   const map = statics(env).map;
   const attackerGoals = (): HexId[] => (opp === '' ? [] : sortedUnique(leaves.flatMap((l) => goalHexesFor(env, opp, l, p))));
 
