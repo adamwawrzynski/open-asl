@@ -1,6 +1,7 @@
 import type { Action, Ctx, HexId, Piece, PieceId, QueryEnv, RuleModule, Scalar, SideId } from '@asl/engine';
 import { byId, defOf, hexOf, isFixedWeapon, isVehicleDef, otherSide, personnelAt, statics, swHeldBy, unpossessedSwAt } from '../common/pieces';
 import { AP, type PaatcFn } from './advance';
+import { entrySpentOf } from './entrySpent';
 import { knownEnemyAt, knownEnemyUnits, visibleEnemyAt } from './known';
 import { PHASE_DECISION, askPhaseOwner } from '../common/turn';
 import { FP, attackFp, buildAttack, directorsOf, firerLos, discloseDrm, iftColumn, simpleDeclarations, type FireAttackCtx, type FireDeclaration, type FireMode, type ResolveFireFn, type ApplyResultFn, weaponRange } from './fire';
@@ -612,7 +613,7 @@ export const movementModule: RuleModule = {
         const spent = Object.fromEntries(
           units.map((u) => {
             const p = pieceOf(ctx, u);
-            return [u, p.loc.kind === 'offboard' ? ((p.tags['entryMfSpent'] as number | undefined) ?? 0) : 0];
+            return [u, entrySpentOf(p)];
           }),
         );
         const first = pieceOf(ctx, units[0]!);

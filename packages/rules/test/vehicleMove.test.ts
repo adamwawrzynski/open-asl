@@ -208,7 +208,7 @@ describe('vehicle movement (SK4 3.3.2)', () => {
   });
 
   it('a vehicle entering from offboard starts in Motion with the card\'s MP already spent, and must enter within its VCA', () => {
-    const { engine, state } = game([{ id: 't34', def: 'ru.T34M43', side: 'ru', tags: { vca: 0, ca: 0, motion: true, entryTurn: 1, entryEdge: 'N', entryMfSpent: 'half' } }]);
+    const { engine, state } = game([{ id: 't34', def: 'ru.T34M43', side: 'ru', tags: { vca: 0, ca: 0, motion: true, entryTurn: 1, entryEdge: 'N', entryMfSpent: 8 } }]);
     // Put it in an offboard hex of the north edge (as the offboard setup would).
     const map = (engine.env(state) as { statics: { map: { offboard(e: string): { id: string; cube: { q: number; r: number; s: number } }[]; offboardNeighbors(h: string): { onboard: string[] } } } }).statics.map;
     const off = map.offboard('N')[5]!;

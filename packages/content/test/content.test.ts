@@ -1376,6 +1376,17 @@ describe('S36 Satisfaction and Confidence', () => {
     return { engine, state, step: (a: Record<string, unknown>) => (step(a), state), get: () => state };
   };
 
+  it("the Russian AFV enter with half their MP already expended (a number per vehicle); the infantry keep their full MF (SSR 1)", () => {
+    const { state } = newGame(S36, 's36-entry', { los: 'grid' });
+    const ru = Object.values(state.pieces).filter((p) => p.side === 'ru' && p.tags['force'] === S36.forces.findIndex((f) => f.id === 'ru'));
+    const spent = (def: string) => ru.filter((p) => p.defId === def).map((p) => p.tags['entryMfSpent']);
+    // T-34/85: 16 MP; IS-2: 13 MP, half is 6.5 and the spent amount rounds up.
+    expect(spent('ru.T3485')).toEqual([8, 8, 8, 8]);
+    expect(spent('ru.IS2')).toEqual([7]);
+    for (const p of ru.filter((q) => !['ru.T3485', 'ru.IS2'].includes(q.defId))) expect(p.tags).not.toHaveProperty('entryMfSpent');
+    for (const p of Object.values(state.pieces)) expect(typeof p.tags['entryMfSpent']).not.toBe('string');
+  });
+
   it('is playable on boards x, v and t, each turned; the Germans set up first, the Russians move first, up to 6½ turns', () => {
     expect(S36).toMatchObject({ product: 'sk-dl', turns: 7, halfFinalTurn: true, firstSide: 'ru', month: 6 });
     expect(S36.status).toBeUndefined();
