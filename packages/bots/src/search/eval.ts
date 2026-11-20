@@ -32,11 +32,8 @@ export function evaluate(view: GameState, side: SideId, engine: Engine): number 
   }
   const env = engine.env(view);
   const own = progressOf(buildGoalTree(env, side));
-  let opponent = 0;
-  try {
-    opponent = progressOf(buildGoalTree(env, otherSide(view, side)));
-  } catch {
-    // a one-sided position: the opponent has no goal tree
-  }
+  const other = otherSide(view, side);
+  // No opponent (a one-sided position) means no opponent goal tree: progress 0.
+  const opponent = other === undefined ? 0 : progressOf(buildGoalTree(env, other));
   return clip(own - opponent);
 }

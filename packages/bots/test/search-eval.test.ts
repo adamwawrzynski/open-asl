@@ -4,6 +4,7 @@ import { redactState } from '@asl/rules';
 import type { Engine, GameState, SideId } from '@asl/engine';
 import { rngFor } from '../src';
 import { evaluate, progressOf } from '../src/search/eval';
+import { buildGoalTree } from '../src/heuristic2/vc';
 import type { GoalTree } from '../src/heuristic2/vc';
 
 /** Plays `n` decisions (or to the end) with the seeded random driver. */
@@ -23,7 +24,6 @@ function play(id: string, n: number, seed = 'evl'): { engine: Engine; state: Gam
 }
 
 describe('[EVL-001] evaluation function', () => {
-  const nonZero: number[] = [];
   for (const id of ['sk-s7', 'sk-s31', 'lma-6']) {
     it(`antisymmetric on non-terminal views of ${id}`, () => {
       for (const n of [0, 25, 60]) {
@@ -37,20 +37,19 @@ describe('[EVL-001] evaluation function', () => {
         expect(evaluate(view, a, engine) + evaluate(view, b, engine)).toBe(0);
         expect(Math.abs(va)).toBeLessThanOrEqual(1);
         expect(Math.abs(vb)).toBeLessThanOrEqual(1);
-        if (va !== 0) nonZero.push(va);
       }
     });
   }
 
   it('is not degenerate: some non-terminal view has a non-zero value', () => {
-    expect(nonZero.length).toBeGreaterThan(0);
-  });
-
-  it('is the attacker progress minus the defender progress on a start position (defender has no goal tree)', () => {
-    const { engine, state, sides } = play('sk-s7', 0);
-    const view = redactState(engine, state, sides[0]!);
-    const values = sides.map((s) => evaluate(view, s, engine));
-    expect(values[0]! + values[1]!).toBe(0);
+    const values: number[] = [];
+    for (const id of ['sk-s7', 'sk-s31', 'lma-6']) {
+      for (const n of [0, 25, 60]) {
+        const { engine, state, sides } = play(id, n);
+        values.push(evaluate(redactState(engine, state, sides[0]!), sides[0]!, engine));
+      }
+    }
+    expect(values.some((v) => v !== 0)).toBe(true);
   });
 
   it('a finished game is +1 for the winner, -1 for the loser, 0 for a draw (from the engine outcome)', () => {
@@ -88,10 +87,27 @@ describe('[EVL-001] evaluation function', () => {
     const tree = (roots: { progress: number }[]): GoalTree => ({ side: 'x', offensive: roots.length > 0, roots: roots as never, vetoes: [] });
     expect(progressOf(tree([]))).toBe(0);
     expect(progressOf(tree([{ progress: 0.25 }, { progress: 0.75 }]))).toBe(0.75);
-    // On a real scenario the defender has none: no error, and the value is minus nothing, i.e. the attacker progress.
-    const { engine, state, sides } = play('sk-s7', 0);
-    const view = redactState(engine, state, sides[0]!);
-    for (const s of sides) expect(() => evaluate(view, s, engine)).not.toThrow();
+  });
+
+  it('on a real position the side without roots is valued minus the other side progress, with no error', () => {
+    const withProgress: number[] = [];
+    for (const n of [0, 25, 60, 100]) {
+      const { engine, state, sides } = play('sk-s7', n);
+      const [a, b] = sides as [SideId, SideId];
+      const view = redactState(engine, state, a);
+      const env = engine.env(view);
+      const trees = { [a]: buildGoalTree(env, a), [b]: buildGoalTree(env, b) };
+      const bare = sides.filter((x) => trees[x]!.roots.length === 0);
+      expect(bare).toHaveLength(1); // exactly one side of sk-s7 has no goal tree
+      const bareSide = bare[0]!;
+      const other = bareSide === a ? b : a;
+      const otherProgress = progressOf(trees[other]!);
+      expect(progressOf(trees[bareSide]!)).toBe(0);
+      expect(evaluate(view, bareSide, engine)).toBe(-otherProgress);
+      expect(evaluate(view, other, engine)).toBe(otherProgress);
+      withProgress.push(otherProgress);
+    }
+    expect(withProgress.some((x) => x > 0)).toBe(true);
   });
 });
 
@@ -101,14 +117,23 @@ describe('[EVL-002] evaluation purity', () => {
     const [a, b] = sides as [SideId, SideId];
     const view = redactState(engine, state, a);
     const before = structuredClone(view);
-    const frozen = Object.isFrozen(view);
     const first = evaluate(view, a, engine);
     evaluate(view, b, engine);
     const other = play('lma-6', 30);
     evaluate(redactState(other.engine, other.state, other.sides[1]!), other.sides[1]!, other.engine);
     const second = evaluate(view, a, engine);
     expect(Object.is(first, second)).toBe(true);
-    expect(Object.isFrozen(view)).toBe(frozen);
     expect(view).toEqual(before);
+  });
+
+  it('does not mutate a frozen engine state either (and returns the same value as on its redacted view)', () => {
+    const { engine, state, sides } = play('sk-s7', 40);
+    // `engine.submit` output is immer-frozen; a write by `evaluate` would throw in strict mode or leave a diff.
+    expect(Object.isFrozen(state)).toBe(true);
+    const before = structuredClone(state);
+    const v = evaluate(state, sides[0]!, engine);
+    expect(Object.isFrozen(state)).toBe(true);
+    expect(state).toEqual(before);
+    expect(Object.is(v, evaluate(redactState(engine, state, sides[0]!), sides[0]!, engine))).toBe(true);
   });
 });

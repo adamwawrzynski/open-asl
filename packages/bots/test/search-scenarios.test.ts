@@ -93,12 +93,16 @@ describe('[SRC-001] scenarios whose view hides HIP pieces are in the fallback se
           const view = redactState(engine, state, side);
           const diff = differingFields(view, state);
           expect(diff.every((f) => f === 'pieces')).toBe(true);
+          const rest = { ...state.pieces };
           for (const p of Object.values(state.pieces)) {
             if (view.pieces[p.id]) continue;
             hiddenSeen++;
             expect(p.side).not.toBe(side);
             expect(p.tags['hip']).toBe(true);
+            delete rest[p.id];
           }
+          // Nothing else differs: without the hidden hip pieces the true `pieces` equal the view's (no stand-in, no change).
+          expect(view.pieces).toEqual(rest);
         }
         const dec = engine.currentDecision(state)!;
         const legal = engine.legalActions(state, dec.owner);
