@@ -10,7 +10,7 @@ import { DEFAULT_PARAMS2, mergeParams2 } from '../src/heuristic2/params';
 import type { Heuristic2Params } from '../src/heuristic2/params';
 import { buildTurnPlan } from '../src/heuristic2/plan';
 import type { TurnPlan } from '../src/heuristic2/plan';
-import { chooseVehicle } from '../src/heuristic2/vehicle';
+import { MAX_RESTARTS, chooseVehicle } from '../src/heuristic2/vehicle';
 import { advanceUntil, attackerOf, playMatch } from './harness';
 import type { DecisionEvent, MatchRecord } from './harness';
 
@@ -170,6 +170,69 @@ describe('chooseVehicle on a real position', () => {
     const acq1 = { type: 'acq.choose', gun: 'g', hex: 'h1' } as unknown as Action;
     const acq2 = { type: 'acq.choose', gun: 'g', hex: 'h2' } as unknown as Action;
     expect(chooseVehicle(ctx, plan, [acq1, acq2])).toBe(acq1);
+  }, 120_000);
+});
+
+describe('afv standoff and restarts', () => {
+  async function setup(): Promise<{ ctx: H2Context; plan: TurnPlan; engine: Engine; state: GameState }> {
+    const sc = scenarioById('demo-armor')!;
+    const { engine, state } = await advanceUntil({ scenario: sc, seed: 'd0', until: (s) => s.phase === 'MPh' && s.attacker === 'am' });
+    const ctx: H2Context = {
+      env: engine.env(state),
+      view: state,
+      side: 'am',
+      legal: engine.legalActions(state, 'am'),
+      rand: () => 0.5,
+      p: DEFAULT_PARAMS2,
+      mem: newMemory(),
+      init: { scenario: sc, side: 'am', engine, seed: 'd0' },
+      hooks: {},
+    };
+    return { ctx, plan: buildTurnPlan(ctx), engine, state };
+  }
+  const asReserve = (plan: TurnPlan): TurnPlan => {
+    const assignments = plan.assignments.map((a) => (a.stack.vehicle !== null ? { ...a, role: 'reserve' as const } : a));
+    return { ...plan, assignments, byUnit: new Map(assignments.flatMap((a) => a.stack.units.map((u) => [u, a] as const))) };
+  };
+
+  it('a blocker in range and in LOS keeps a vehicle in standoff; one in range but out of LOS does not', async () => {
+    const { ctx, plan } = await setup();
+    const reserve = asReserve(plan);
+    // Everything is "in range": each vehicle sees a blocker, so none starts.
+    const near = { ...ctx, p: { ...DEFAULT_PARAMS2, pAfvSupportRange: 99 } };
+    expect(chooseVehicle(near, reserve, ctx.legal)).toBeNull();
+    // The same range, but the only blocker is a hex none of the vehicles has a LOS to: they are free to start.
+    const map = statics(ctx.env).map;
+    const vehicleHexes = plan.assignments.filter((a) => a.stack.vehicle !== null).map((a) => a.stack.hex);
+    const hidden = [...map.hexes()].map((h) => h.id).find((h) => !vehicleHexes.includes(h) && vehicleHexes.every((v) => !ctx.env.query('los.trace', { from: v, to: h }, { clear: true, hindrance: 0, parts: [] }).clear));
+    expect(hidden).toBeDefined();
+    const blind: TurnPlan = { ...reserve, blockers: [hidden!] };
+    expect(chooseVehicle(near, blind, ctx.legal)?.type).toBe('vmove.start');
+  }, 120_000);
+
+  it('restarts a vehicle stopped in a hex it may not end in at most MAX_RESTARTS times a turn, then gives the move up', async () => {
+    const { ctx, plan, engine, state } = await setup();
+    const v = plan.assignments.find((a) => a.stack.vehicle !== null)!.stack.vehicle!;
+    const piece = state.pieces[v]!;
+    const ms = {
+      units: [v],
+      started: [v],
+      hex: (piece.loc as { hex: string }).hex,
+      off: null,
+      allowance: { [v]: 10 },
+      spent: { [v]: 2 },
+      hexesEntered: 1,
+      vehicle: { started: false, stopped: true, sinceTurret: 0 },
+    };
+    const view: GameState = { ...state, ext: { ...state.ext, 'sk1.move': ms } };
+    const start = { type: 'vmove.start', vehicle: v } as unknown as Action;
+    const moveEnd = { type: 'move.end' } as unknown as Action;
+    const c: H2Context = { ...ctx, env: engine.env(view), view, legal: [start, moveEnd] };
+    for (let i = 0; i < MAX_RESTARTS; i++) expect(chooseVehicle(c, plan, c.legal), `restart ${i + 1}`).toBe(start);
+    expect(chooseVehicle(c, plan, c.legal)).toBe(moveEnd);
+    // `vmove.end` legal: the move simply ends, no counting.
+    const end = { type: 'vmove.end' } as unknown as Action;
+    expect(chooseVehicle({ ...c, mem: newMemory() }, plan, [start, end])).toBe(end);
   }, 120_000);
 });
 

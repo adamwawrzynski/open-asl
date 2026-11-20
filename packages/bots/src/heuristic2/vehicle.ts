@@ -22,6 +22,7 @@ import type { Action, Cube, HexId, Piece, PieceId, QueryEnv } from '@asl/engine'
 import type { MoveState } from '@asl/rules';
 import { hexOfLoc, inCoveredArc, moveState, nearestSpine, spineChange, statics, tcaOf, vcaOf, vehicleTurnCost, arcNeighbours } from '@asl/rules';
 import type { H2Context } from './context';
+import { demandFor } from './plan';
 import type { TurnPlan } from './plan';
 import { findPath } from './path';
 import type { PathResult } from './path';
@@ -107,16 +108,38 @@ function routeOf(ctx: H2Context, plan: TurnPlan, vehicle: PieceId, from: HexId, 
   return findPath(env, side, { ...q, enemies }, p);
 }
 
+/** The main verb of the plan, as `buildTurnPlan` picks it for the roles: the active leaf with the most demand, else the first. */
+function planVerb(ctx: H2Context, plan: TurnPlan): string {
+  let verb: string = plan.active.leaves[0]?.verb ?? 'fallback';
+  let most = 0;
+  for (const l of plan.active.leaves) {
+    const d = demandFor(ctx.env, l);
+    if (d > most) {
+      most = d;
+      verb = l.verb;
+    }
+  }
+  return verb;
+}
+
+/** The blockers of the plan that a vehicle in `here` has a clear LOS to (its own hex counts). */
+function blockersInView(ctx: H2Context, plan: TurnPlan, here: HexId): HexId[] {
+  return plan.blockers.filter((h) => h === here || ctx.env.query('los.trace', { from: here, to: h }, { clear: true, hindrance: 0, parts: [] }).clear);
+}
+
 /**
- * Verb `afv`: the vehicle is close enough to a visible enemy stack (within `pAfvSupportRange`) to fire its main armament
- * from where it stands, so it goes no nearer (hull-down support instead of a charge into the enemy's guns).
+ * Verb `afv`: the vehicle has a blocker it sees (clear LOS) within `pAfvSupportRange`, i.e. the condition under which
+ * `assignRoles` makes it SUPPORT, so it goes no nearer (hull-down support instead of a charge into the enemy's guns).
+ * An enemy in range but out of LOS does not count: the vehicle could not fire at it, and as RESERVE it must be free to move.
  */
 function inStandoff(ctx: H2Context, plan: TurnPlan, here: HexId): boolean {
-  if (!plan.active.leaves.some((l) => l.verb === 'afv') || !isMapHex(ctx.env, here)) return false;
-  const near = nearestEnemy(ctx, here);
+  if (!isMapHex(ctx.env, here) || planVerb(ctx, plan) !== 'afv') return false;
   const a = cubeOf(ctx.env, here);
-  const b = near ? cubeOf(ctx.env, near.hex) : null;
-  return !!a && !!b && cubeDistance(a, b) <= ctx.p.pAfvSupportRange;
+  if (!a) return false;
+  return blockersInView(ctx, plan, here).some((h) => {
+    const b = cubeOf(ctx.env, h);
+    return !!b && cubeDistance(a, b) <= ctx.p.pAfvSupportRange;
+  });
 }
 
 /** Whether the stop rule keeps a vehicle at the start of `path` from entering its first hex (the threat of the hex exceeds the limit). */
@@ -209,6 +232,11 @@ function nearestHex(env: QueryEnv, from: HexId, hexes: HexId[]): HexId | null {
   return best;
 }
 
+/** Most restarts of a stopped vehicle in a hex it may not end its move in, per vehicle and Player Turn. */
+export const MAX_RESTARTS = 2;
+/** Restarts are counted in `ctx.mem.turretChanges` under their own key (`restart|turn|vehicle`): the memory has no map of its own for them. */
+export const restartKey = (ctx: H2Context, vehicle: PieceId): string => `restart|${ctx.view.turn}|${vehicle}`;
+
 const turretKey = (ctx: H2Context, vehicle: PieceId): string => `${ctx.view.turn}|${vehicle}`;
 
 /** The free `vmove.turret` that brings the main armament onto the nearest blocker in view, or null. */
@@ -217,9 +245,7 @@ function turretToBlocker(ctx: H2Context, plan: TurnPlan, legal: Action[], vehicl
   if (!d || d.turret === 'NT' || !d.ma) return null;
   if ((ctx.mem.turretChanges.get(turretKey(ctx, vehicle.id)) ?? 0) >= ctx.p.pMaxTurretChanges) return null;
   if (!isMapHex(ctx.env, here)) return null;
-  const seen = plan.blockers.filter((h) => {
-    return h === here || ctx.env.query('los.trace', { from: here, to: h }, { clear: true, hindrance: 0, parts: [] }).clear;
-  });
+  const seen = blockersInView(ctx, plan, here);
   const target = nearestHex(ctx.env, here, seen);
   const from = cubeOf(ctx.env, here);
   const to = target ? cubeOf(ctx.env, target) : null;
@@ -332,7 +358,16 @@ function moveVehicle(ctx: H2Context, plan: TurnPlan, legal: Action[], ms: MoveSt
   if (vm.stopped) {
     const end = legal.find((a) => a.type === 'vmove.end');
     if (end) return end;
-    return legal.find((a) => a.type === 'vmove.start') ?? legal.find((a) => a.type === 'move.end') ?? null;
+    // Stopped where it may not end (a friendly vehicle holds the hex): start again, but not more than `MAX_RESTARTS` times a
+    // Player Turn, else a vehicle with no way on would cycle start/stop until the loop cap.
+    const start = legal.find((a) => a.type === 'vmove.start');
+    const k = restartKey(ctx, unit);
+    const n = ctx.mem.turretChanges.get(k) ?? 0;
+    if (start && n < MAX_RESTARTS) {
+      ctx.mem.turretChanges.set(k, n + 1);
+      return start;
+    }
+    return legal.find((a) => a.type === 'move.end') ?? null;
   }
 
   // An exit step off the map: the vehicle stands on an exit hex of an active `exit` goal.
