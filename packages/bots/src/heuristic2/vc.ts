@@ -365,13 +365,15 @@ function pickChild(children: Goal[], cost: (g: Goal) => number, prev: ReadonlySe
  * The branch to pursue. Over the roots (an OR) and every `any` the child with the lowest finite cost is taken (with
  * hysteresis against `prev`, the ids chosen last time); an `all` keeps every non-veto child. `leaves` are the
  * non-composite, non-veto, non-achieved goals under the chosen branches, `chosen` the ids of the chosen root and `any`
- * children.
+ * children. With `keepAchieved` (the defender reading the attacker's tree) the achieved leaves are kept too, except the
+ * `exit` ones: a goal the attacker has reached can still be undone (Control, presence, ...), an exit cannot.
  */
 export function selectActive(
   tree: GoalTree,
   cost: (g: Goal) => number,
   prev: ReadonlySet<string>,
   switchMargin: number,
+  keepAchieved = false,
 ): { chosen: string[]; leaves: Goal[] } {
   const chosen: string[] = [];
   const leaves: Goal[] = [];
@@ -391,7 +393,7 @@ export function selectActive(
       case 'veto':
         return;
       default:
-        if (!g.achieved) leaves.push(g);
+        if (!g.achieved || (keepAchieved && g.verb !== 'exit')) leaves.push(g);
     }
   };
   const root = pickChild(tree.roots, cost, prev, switchMargin);

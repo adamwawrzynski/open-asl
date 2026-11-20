@@ -14,6 +14,7 @@ import type { StackInfo } from '../src/heuristic2/roles';
 import type { TurnBudget } from '../src/heuristic2/turns';
 import { vetoPenalty } from '../src/heuristic2/turns';
 import { buildGoalTree } from '../src/heuristic2/vc';
+import type { Goal, GoalTree } from '../src/heuristic2/vc';
 import { advanceUntil, attackerOf, playMatch } from './harness';
 
 const P = DEFAULT_PARAMS2;
@@ -66,6 +67,38 @@ describe('defenderPosture from the attacker tree at the start', () => {
     const { att, ctx } = await defenderStart(id);
     expect(defenderPosture(buildGoalTree(ctx.env, att))).toBe(posture);
   }, 120_000);
+});
+
+/** A synthetic attacker goal (`side` 'x'). */
+function goal(id: string, verb: Goal['verb'], children: Goal[] = [], achieved = false): Goal {
+  return { id, vcKind: verb, verb, side: 'x', achieved, immediate: false, current: 0, required: null, progress: 0, targets: [], children };
+}
+const treeOf = (...roots: Goal[]): GoalTree => ({ side: 'x', offensive: roots.length > 0, roots, vetoes: [] });
+
+describe('defenderPosture once the attacker goal is achieved', () => {
+  // Reversible goals the defender can still undo before the end of the game: it keeps defending.
+  it.each(['control', 'presence', 'together', 'vpTally'] as const)('an achieved %s leaf stays `hold`', (verb) => {
+    expect(defenderPosture(treeOf(goal('g', verb, [], true)))).toBe('hold');
+    expect(defenderPosture(treeOf(goal('g', verb, [], false)))).toBe('hold');
+  });
+
+  it('an achieved reversible leaf under all / any stays `hold` (the veto is no leaf)', () => {
+    expect(defenderPosture(treeOf(goal('r', 'all', [goal('v', 'veto'), goal('a', 'any', [goal('c', 'control', [], true), goal('k', 'clear')])])))).toBe('hold');
+  });
+
+  it('an achieved `clear` leaf is still `clear`', () => {
+    expect(defenderPosture(treeOf(goal('g', 'clear', [], true)))).toBe('clear');
+  });
+
+  // An exit cannot be undone: an achieved exit goal leaves nothing to hold (as before).
+  it('an achieved exit leaf is not `exit`, and leaves nothing to hold: `clear`', () => {
+    expect(defenderPosture(treeOf(goal('g', 'exit', [], true)))).toBe('clear');
+    expect(defenderPosture(treeOf(goal('g', 'exit', [], false)))).toBe('exit');
+  });
+
+  it('a tree with vetoes only is still `clear`', () => {
+    expect(defenderPosture(treeOf(goal('r', 'all', [goal('v', 'veto')])))).toBe('clear');
+  });
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -214,6 +247,29 @@ describe('defender plans', () => {
     expect(movers.map((a) => a.goalHex)).toEqual([lost]);
     expect(movers[0]!.path?.reachable).toBe(true);
     expect(plan.goalHexes).toContain(lost);
+  }, 120_000);
+
+  it('sk-s7: the attacker has ACHIEVED its control goal: posture stays hold and the goal hexes stay', async () => {
+    const sc = scenarioById('sk-s7')!;
+    const def = defenderOf(sc);
+    const att = attackerOf(sc);
+    const { engine, state } = await advanceUntil({ scenario: sc, seed: 'd0', until: (s) => s.turn === 1 && s.phase === 'RPh' && s.attacker === def });
+    const card = sc.victory[0] as { of: { kind: string; of?: { kind: string; hexes?: HexId[]; atLeast?: number }[] }[] };
+    const ctlVc = card.of.find((c) => c.kind === 'any')!.of!.find((c) => c.kind === 'controlHexes')!;
+    const targets = ctlVc.hexes!;
+    const ctl = (state.ext['sk1.control'] as { hexes: Record<HexId, SideId>; buildings: Record<string, SideId> } | undefined) ?? { hexes: {}, buildings: {} };
+    const hexes: Record<HexId, SideId> = { ...ctl.hexes };
+    for (const h of targets) hexes[h] = att;
+    const s: GameState = { ...state, ext: { ...state.ext, 'sk1.control': { ...ctl, hexes } } };
+    const ctx = ctxOf(sc, engine, s, def);
+    const tree = buildGoalTree(ctx.env, att);
+    const control = tree.roots[0]!.children.find((c) => c.verb === 'any')!.children.find((c) => c.verb === 'control')!;
+    expect(control.achieved).toBe(true);
+    const plan = buildTurnPlan(ctx);
+    expect(plan.posture).toBe('hold');
+    expect(plan.goalHexes.length).toBeGreaterThan(0);
+    // The goal hexes are the attacker's (control) targets, as before the goal was achieved.
+    for (const h of plan.goalHexes) expect(targets).toContain(h);
   }, 120_000);
 });
 

@@ -32,14 +32,19 @@ const CONTROL_VERBS: ReadonlySet<GoalVerb> = new Set(['control', 'vpTally']);
 const sortedUnique = (hs: Iterable<HexId>): HexId[] => [...new Set(hs)].sort();
 const byStr = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
-/** The attacker's active leaves with every goal costing 1 (no hysteresis): the first branch of every OR. */
+/**
+ * The attacker's active leaves with every goal costing 1 (no hysteresis): the first branch of every OR. Leaves the
+ * attacker has already achieved stay (except `exit`, which cannot be undone): the defender can still take the goal
+ * back, so an achieved goal must neither flip the posture to `clear` nor drop its goal hexes.
+ */
 function opponentLeaves(opponent: GoalTree): Goal[] {
-  return selectActive(opponent, () => 1, new Set(), 0).leaves;
+  return selectActive(opponent, () => 1, new Set(), 0, true).leaves;
 }
 
 /**
  * The posture against `opponent`: `exit` when an active leaf (unit cost) has verb `exit`; else `clear` when every
- * active leaf verb is `clear`, `afv` or `killCvp` (or there is none: only vetoes); else `hold`.
+ * active leaf verb is `clear`, `afv` or `killCvp` (or there is none: only vetoes, or an exit already achieved); else
+ * `hold`. An achieved Control / presence / ... leaf counts as active (see `opponentLeaves`).
  */
 export function defenderPosture(opponent: GoalTree): Posture {
   const leaves = opponentLeaves(opponent);
