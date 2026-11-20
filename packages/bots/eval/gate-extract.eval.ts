@@ -7,12 +7,14 @@
  * Env (defaults in brackets):
  *   GATE_DIR   directory with the `games-*.jsonl.gz` records   [/Users/adam.wawrzynski/Prywatne/open-asl-ai-engine/runs/leaderboard-h2-all]
  *   GATE_OUT   rows JSON ({ rows: [{ scenario, game, seed, attackerWon, turn: 2 | 4, value }], excluded: { noWinner, finished } })   [/Users/adam.wawrzynski/Prywatne/open-asl-ai-engine/runs/search-gate/rows.json]
- *   MAX_PER_SCENARIO   games kept per scenario, in `key` order; 0 = all   [60]
- *   LIMIT      replay only the first N selected games (timing sample)   [0 = all]
+ *   MAX_PER_SCENARIO   games kept per scenario, whole seeds in ascending seed order (at least 12 seeds, even over the cap);
+ *              0 = all   [60]. Games without a winner count in the cap and are then excluded (`excluded.noWinner`)
+ *   LIMIT      replay only the first N selected games (timing sample; `excluded.finished` then covers fewer games)   [0 = all]
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { it } from 'vitest';
+import { SEARCH_SCENARIOS } from '../src/search/scenarios';
 import { excludedOf, extractRows, readRecords, selectRecords } from './gate-extract';
 import type { GateRow } from './gate-extract';
 
@@ -21,6 +23,8 @@ const DIR = env('GATE_DIR', '/Users/adam.wawrzynski/Prywatne/open-asl-ai-engine/
 const OUT = env('GATE_OUT', '/Users/adam.wawrzynski/Prywatne/open-asl-ai-engine/runs/search-gate/rows.json');
 const MAX_PER_SCENARIO = Number(env('MAX_PER_SCENARIO', '60'));
 const LIMIT = Number(env('LIMIT', '0'));
+/** EVL-003: the gate needs this many distinct seeds per scenario; the cap keeps whole seeds and never goes below it. */
+const MIN_SEEDS = 12;
 
 it('extracts the validity gate rows from the recorded games', () => {
   const started = performance.now();
@@ -31,7 +35,7 @@ it('extracts the validity gate rows from the recorded games', () => {
       yield r;
     }
   })();
-  const { selected, dropped } = selectRecords(all, MAX_PER_SCENARIO);
+  const { selected, dropped } = selectRecords(all, MAX_PER_SCENARIO, MIN_SEEDS);
   const todo = LIMIT > 0 ? selected.slice(0, LIMIT) : selected;
 
   const rows: GateRow[] = [];
@@ -72,6 +76,7 @@ it('extracts the validity gate rows from the recorded games', () => {
         rowsByTurn: byTurn,
         gamesPerScenario: perScenario,
         seedsPerScenario,
+        scenariosBelow12Seeds: SEARCH_SCENARIOS.filter((id) => (seedsPerScenario[id] ?? 0) < MIN_SEEDS),
         excluded,
         wallSeconds: Number(((performance.now() - started) / 1000).toFixed(1)),
       },

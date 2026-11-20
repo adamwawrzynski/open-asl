@@ -118,16 +118,51 @@ describe('[EVL-003] record selection', () => {
     expect(dropped).toEqual({ 'not a search scenario': 2, 'not a decided bot': 2, 'capped or undecided': 3 });
   });
 
-  it('caps games per scenario deterministically by key, whatever the input order', () => {
-    const recs = ['d', 'b', 'a', 'c'].map((key) => stub({ key }));
+  it('caps games per scenario deterministically by seed then key, whatever the input order', () => {
+    const recs = ['d', 'b', 'a', 'c'].map((key) => stub({ key, seed: key }));
     const a = selectRecords(recs, 2);
     const b = selectRecords([...recs].reverse(), 2);
     expect(a.selected.map((r) => r.key)).toEqual(['a', 'b']);
     expect(b.selected.map((r) => r.key)).toEqual(['a', 'b']);
     expect(a.dropped).toEqual({ 'over the per-scenario cap': 2 });
     // another scenario has its own quota
-    const two = selectRecords([...recs, stub({ key: 'z', scenarioId: 'lma-6' })], 2);
+    const two = selectRecords([...recs, stub({ key: 'z', seed: 'z', scenarioId: 'lma-6' })], 2);
     expect(two.selected.map((r) => r.key)).toEqual(['a', 'b', 'z']);
+  });
+
+  it('the cap keeps whole seeds: games sharing a seed are never cut apart, seeds go in stable order', () => {
+    // seeds p, q, r with 3, 3 and 2 games; a cap of 4 holds p whole (3), cannot hold q whole (6 > 4) and stops
+    const recs = [
+      ...['p1', 'p2', 'p3'].map((key) => stub({ key, seed: 'p' })),
+      ...['q1', 'q2', 'q3'].map((key) => stub({ key, seed: 'q' })),
+      ...['r1', 'r2'].map((key) => stub({ key, seed: 'r' })),
+    ];
+    const a = selectRecords(recs, 4);
+    expect(a.selected.map((r) => r.key)).toEqual(['p1', 'p2', 'p3']);
+    expect(a.dropped).toEqual({ 'over the per-scenario cap': 5 });
+    expect(selectRecords([...recs].reverse(), 4).selected.map((r) => r.key)).toEqual(['p1', 'p2', 'p3']);
+    // a cap larger than everything keeps all
+    expect(selectRecords(recs, 100).selected).toHaveLength(8);
+  });
+
+  it('the cap never drops a scenario below the minimum seeds when enough exist (12 seeds of 6 games exceed a cap of 60)', () => {
+    const recs: GateRecord[] = [];
+    for (let k = 0; k < 20; k++) {
+      for (let g = 0; g < 6; g++) recs.push(stub({ key: `k${String(k).padStart(2, '0')}-${g}`, seed: `seed${String(k).padStart(2, '0')}` }));
+    }
+    const seedsOf = (sel: GateRecord[]): Set<string> => new Set(sel.map((r) => r.seed));
+    // without the floor the cap of 60 keeps 10 seeds
+    expect(seedsOf(selectRecords(recs, 60).selected).size).toBe(10);
+    const floored = selectRecords(recs, 60, 12);
+    expect(seedsOf(floored.selected).size).toBe(12);
+    expect(floored.selected).toHaveLength(72);
+    // every kept seed is whole
+    for (const seed of seedsOf(floored.selected)) {
+      expect(floored.selected.filter((r) => r.seed === seed)).toHaveLength(6);
+    }
+    expect(floored.dropped).toEqual({ 'over the per-scenario cap': 48 });
+    // fewer seeds than the floor: all kept even over the cap
+    expect(selectRecords(recs.slice(0, 18), 5, 12).selected).toHaveLength(18);
   });
 
   it('only the 14 SEARCH_SCENARIOS are eligible', () => {
@@ -137,6 +172,15 @@ describe('[EVL-003] record selection', () => {
 });
 
 describe('[EVL-003] exclusions', () => {
+  it('counts games without a winner over the same games the cap selects from, so counts and rows share one scope', () => {
+    // 'a' has no winner and holds a slot of the cap like any decided-bot game of the scenario; 'c' is over the cap
+    const recs = ['a', 'b', 'c'].map((key) => stub({ key, seed: key, ...(key === 'a' ? { result: null, capped: true } : {}) }));
+    const { selected, dropped } = selectRecords(recs, 2);
+    expect(selected.map((r) => r.key)).toEqual(['b']);
+    expect(dropped).toEqual({ 'capped or undecided': 1, 'over the per-scenario cap': 1 });
+    expect(excludedOf(dropped, 0).noWinner).toBe(1);
+  });
+
   it('counts games without a winner among decided-bot games of search scenarios, and the finished positions', () => {
     const recs = [
       stub({ key: 'a', capped: true, result: null }),

@@ -64,43 +64,60 @@ const DROP_BOTS = 'not a decided bot';
 export const DROP_UNDECIDED = 'capped or undecided';
 const DROP_CAP = 'over the per-scenario cap';
 
+const isUndecided = (r: GateRecord): boolean => r.capped || !r.result || r.result.winner === null || r.result.winner === undefined;
+
 /**
- * Keeps the decided games of the search scenarios whose both seats are decided bots; with `perScenario` it keeps the
- * first that many per scenario in `key` order (deterministic, whatever the input order).
+ * The games of the gate: search scenarios played by decided bots, with `perScenario` capping the games per scenario
+ * (0 = no cap) in whole seeds: a scenario's games are grouped by seed, the seeds taken in ascending order, and a seed
+ * whose games would exceed the cap ends the list (games of one seed, which are correlated, are never cut apart). Seeds
+ * are still taken while fewer than `minSeeds` (the gate needs 12 per scenario) are kept, even over the cap, and always
+ * at least one. The games without a winner among the kept ones are then dropped and counted under
+ * `DROP_UNDECIDED`, so that the exclusion counts (`excludedOf`) and the rows share one scope: the capped games of
+ * decided bots on search scenarios. Selected games come back in `key` order.
  */
-export function selectRecords(records: Iterable<GateRecord>, perScenario = 0): Selection {
+export function selectRecords(records: Iterable<GateRecord>, perScenario = 0, minSeeds = 0): Selection {
   const dropped: Record<string, number> = {};
-  const drop = (reason: string): void => {
-    dropped[reason] = (dropped[reason] ?? 0) + 1;
+  const drop = (reason: string, n = 1): void => {
+    dropped[reason] = (dropped[reason] ?? 0) + n;
   };
-  const eligible: GateRecord[] = [];
+  const byScenario = new Map<string, GateRecord[]>();
   for (const r of records) {
     if (!isSearchScenario(r.scenarioId)) drop(DROP_SCENARIO);
-    // bots before the result, so DROP_UNDECIDED counts exactly the games without a winner played by decided bots
     else if (!Object.values(r.bots).every((b) => DECIDED_BOTS.has(b.id))) drop(DROP_BOTS);
-    else if (r.capped || !r.result || r.result.winner === null || r.result.winner === undefined) drop(DROP_UNDECIDED);
-    else eligible.push(r);
+    else byScenario.set(r.scenarioId, [...(byScenario.get(r.scenarioId) ?? []), r]);
   }
-  eligible.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-  const taken = new Map<string, number>();
   const selected: GateRecord[] = [];
-  for (const r of eligible) {
-    const n = taken.get(r.scenarioId) ?? 0;
-    if (perScenario > 0 && n >= perScenario) {
-      drop(DROP_CAP);
-      continue;
+  for (const games of byScenario.values()) {
+    const bySeed = new Map<string, GateRecord[]>();
+    for (const r of games) bySeed.set(r.seed, [...(bySeed.get(r.seed) ?? []), r]);
+    const seeds = [...bySeed.keys()].sort();
+    let taken = 0;
+    let takenSeeds = 0;
+    let full = false;
+    for (const seed of seeds) {
+      const group = bySeed.get(seed)!;
+      if (!full && (perScenario <= 0 || taken + group.length <= perScenario || takenSeeds < Math.max(minSeeds, 1))) {
+        taken += group.length;
+        takenSeeds++;
+        for (const r of group) {
+          if (isUndecided(r)) drop(DROP_UNDECIDED);
+          else selected.push(r);
+        }
+      } else {
+        full = true;
+        drop(DROP_CAP, group.length);
+      }
     }
-    taken.set(r.scenarioId, n + 1);
-    selected.push(r);
   }
+  selected.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   return { selected, dropped };
 }
 
 /** What the extractor left out of the AUC, the `excluded` block of the rows file (EVL-003). */
 export interface Excluded {
-  /** Games without a winner (draws, capped, undecided) of decided bots on search scenarios. */
+  /** Games without a winner (draws, capped, undecided) among the capped games of decided bots on search scenarios (one scope with the rows). */
   noWinner: number;
-  /** Observation points (end of Player Turn 2 or 4) at which the game was already finished. */
+  /** Observation points (end of Player Turn 2 or 4) at which a replayed game was already finished (the same capped games as the rows; a LIMIT sample replays fewer). */
   finished: number;
 }
 
