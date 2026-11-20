@@ -5,7 +5,7 @@
  * Pure: no random numbers, no clock, no state kept between calls, the view is never mutated.
  */
 import { isBroken, isPersonnelDef, observeVictory, otherSide, squadEquivalentsLost, statics } from '@asl/rules';
-import type { VictoryObservation } from '@asl/rules';
+import type { VictoryCondition, VictoryObservation } from '@asl/rules';
 import type { Engine, GameState, HexId, QueryEnv, SideId } from '@asl/engine';
 import { buildGoalTree } from '../heuristic2/vc';
 import type { GoalTree } from '../heuristic2/vc';
@@ -107,12 +107,20 @@ function quantitiesOf(env: QueryEnv, observations: VictoryObservation[], side: S
   };
 }
 
+/** Whether a victory condition, or one nested in an `all` / `any`, is a `custom` one (the rules cannot observe it). */
+const hasCustom = (vc: VictoryCondition): boolean => vc.kind === 'custom' || ((vc.kind === 'all' || vc.kind === 'any') && vc.of.some(hasCustom));
+
+/**
+ * The observations of the scenario's victory conditions. Only a scenario with a `custom` condition, which the rules cannot
+ * observe, is answered with no observations (so no target hexes); any other failure is a bug and is not swallowed, since it
+ * would silently turn the approach term off.
+ */
 function observationsOf(env: QueryEnv): VictoryObservation[] {
   try {
     return observeVictory(env);
-  } catch {
-    // no scenario statics, or a condition the rules cannot observe: no target hexes
-    return [];
+  } catch (e) {
+    if (statics(env).scenario.victory.some(hasCustom)) return [];
+    throw e;
   }
 }
 

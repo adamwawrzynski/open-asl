@@ -215,13 +215,64 @@ describe('[EVL-001] evaluation v2: terms P, M, A', () => {
     expect(evaluate(state, b, engine)).toBeLessThan(evaluate(s0, b, engine));
   });
 
-  it('l is the squadEquivalentsLost of the side over its initial squad equivalents', () => {
-    const { engine, state: s0, sides } = play('sk-s31', 0);
-    const [a] = sides as [SideId, SideId];
-    const state = withLosses(engine, s0, a, 2);
-    const lost = squadEquivalentsLost(engine.env(state), a);
-    expect(lost).toBe(2);
-    expect(sideQuantities(state, a, engine).l).toBe(lost / initialSe(engine, state, a));
+  it('l is the squadEquivalentsLost of the side over its initial squad equivalents (hard-coded initial values)', () => {
+    // Initial squad equivalents counted by hand from the scenario definitions (squad 1, count as listed, reinforcements
+    // that enter later included, leaders not counted):
+    //   demo-crossroads ge: squads 467, 467, 447, 447 = 4
+    //   demo-crossroads am: 747 + 666 x2 + 666 + 667 + (enter) 546 + 536 = 1 + 2 + 1 + 1 + 2 = 7
+    //   sk-s31 am: 666 x1 + 666 x5 = 6;  sk-s31 it (all enter): 346 x1 + 346 x2 + 346 x6 + 336 x4 = 13
+    const cases: [string, SideId, number][] = [
+      ['demo-crossroads', 'ge' as SideId, 4],
+      ['demo-crossroads', 'am' as SideId, 7],
+      ['sk-s31', 'am' as SideId, 6],
+      ['sk-s31', 'it' as SideId, 13],
+    ];
+    for (const [id, side, initial] of cases) {
+      const { engine, state: s0 } = play(id, 0);
+      expect(initialSe(engine, s0, side)).toBe(initial);
+      for (const n of [1, 2]) {
+        const state = withLosses(engine, s0, side, n);
+        expect(squadEquivalentsLost(engine.env(state), side)).toBe(n);
+        expect(sideQuantities(state, side, engine).l).toBe(n / initial);
+      }
+    }
+  });
+
+  it('every search scenario observes its victory conditions without throwing; only demo-armor names no target hex', () => {
+    const noHex: string[] = [];
+    for (const id of SEARCH_SCENARIOS) {
+      const { engine, state, sides } = play(id, 0);
+      const env = engine.env(state);
+      // Not swallowed: a throw here would make `a` silently 0 for both sides in the gate.
+      const observations = observeVictory(env);
+      const hexes = (side: SideId): number => {
+        let n = 0;
+        const walk = (o: (typeof observations)[number]): void => {
+          if (o.side === side) for (const t of o.targets) n += t.hexes.length;
+          o.children.forEach(walk);
+        };
+        observations.forEach(walk);
+        return n;
+      };
+      if (!sides.some((x) => hexes(x) > 0)) noHex.push(id);
+      // `evaluate` does not throw either, on the same state, for both sides.
+      for (const x of sides) expect(Number.isFinite(evaluate(state, x, engine))).toBe(true);
+    }
+    // demo-armor's only condition (afvLead) has no hex target, so its `a` is 0 by the spec; no other scenario is dead.
+    expect(noHex).toEqual(['demo-armor']);
+  });
+
+  it('an unobservable `custom` condition gives no target hexes, but any other observation failure is not swallowed', () => {
+    const { engine, state, sides } = play('lma-6', 0);
+    const side = sides[0]!;
+    const custom = withScenario(engine, (sc) => ({ ...sc, victory: [{ kind: 'custom', side, module: 'x' }] }));
+    expect(sideQuantities(state, side, custom).a).toBe(0);
+    expect(Number.isFinite(evaluate(state, side, custom))).toBe(true);
+    const broken = withScenario(engine, (sc) => ({
+      ...sc,
+      victory: [{ kind: 'controlHexes', side, hexes: undefined as never, atLeast: 1 }],
+    }));
+    expect(() => sideQuantities(state, side, broken)).toThrow();
   });
 
   it('zero initial squad equivalents: l is 0 and nothing divides by zero', () => {
