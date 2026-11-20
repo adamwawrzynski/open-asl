@@ -56,3 +56,44 @@ export const heuristic2LegacyBot: BotRuntime = makeHeuristic2Bot(
   {},
   { id: 'heuristic2-v20', name: 'Heuristic 2.0 (before the defender fix)', version: '2.0' },
 );
+
+/**
+ * The 22 searched genes of a snapshot of an in-progress CMA-ES tuning run (generation 5, training objective 0.6037).
+ * UNVALIDATED: the vector was selected on the training seeds, so the winner's curse applies and its objective
+ * overstates how it plays elsewhere. It is NOT the accepted `heuristic2-t1`: that id is reserved for the vector that
+ * passes the pre-registered validation. Every other parameter keeps its default.
+ */
+export const H2_TUNED_WIP_OVERRIDES: Partial<Heuristic2Params> = {
+  wPathExposure: 0.816529503616,
+  wPathCover: 0.896242218774,
+  pStopThreat: 2.04652680993,
+  wUrgency: 0.384046967585,
+  pAllInTurns: 2.64781805355,
+  pManeuverSurplus: 1.9186306929,
+  pMinSupportShare: 0.329478015491,
+  pBlockerRangeFactor: 1.23951661305,
+  pSpareTargets: 2,
+  pSwitchMargin: 0.546275939585,
+  fireEndBelow: 0.0305654904006,
+  wBreak: 0.71601721146,
+  wPin: 0.612517311804,
+  wKill: 2.30067250894,
+  wBlocker: 1.67700046483,
+  wHolder: 0.173196235058,
+  wOtherTarget: 1.34866753269,
+  pAlreadySuppressed: 0.353646534348,
+  wKillVp: 0.511873668745,
+  wFireOpportunity: 0.497572104835,
+  wVetoRisk: 1.73881044481,
+  wLossRatio: 1.07673773683,
+};
+
+/**
+ * Heuristic 2 with `H2_TUNED_WIP_OVERRIDES`: a work-in-progress snapshot of the tuning run, offered in the bot picker
+ * (and the default computer opponent of the app) until the validated vector replaces it as `heuristic2-t1`.
+ */
+export const heuristic2TunedWipBot: BotRuntime = makeHeuristic2Bot(
+  H2_TUNED_WIP_OVERRIDES,
+  {},
+  { id: 'heuristic2-t0', name: 'Heuristic 2.2 (tuned, work in progress)', version: '2.2-wip' },
+);

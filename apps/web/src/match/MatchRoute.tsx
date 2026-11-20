@@ -21,7 +21,7 @@ import { useUndoRequest } from './useUndoRequest';
 import { useDevFixture } from './useDevFixture';
 import { type HotseatLock, usePersistedGame } from './usePersistedGame';
 import { type ComputerSpeed, useComputerOpponent } from '../ai';
-import { readComputerBot } from '../ai/remoteBots';
+import { computerBotChoice } from '../ai/remoteBots';
 import type { Session } from '../game/session';
 import { ChatDock } from '../chat/ChatDock';
 import { SUPPORT_NAME } from '../siteConfig';
@@ -177,8 +177,9 @@ function HotseatMatch({ matchId, match, scenario, actions, onReload }: { matchId
  */
 function ComputerMatch({ matchId, match, scenario, actions, onReload }: { matchId: string; onReload(): void } & Loaded) {
   const navigate = useNavigate();
-  // The bot is the player's choice in this browser (`asl.computerBot`); it overrides the bot the match was created with.
-  const [botPref] = useState(readComputerBot);
+  // The bot is the player's choice in this browser (`asl.computerBot`), else the app's default; it overrides the bot the
+  // match was created with (the stored `computer.bot` stays as it was: servers record the `tactician` alias).
+  const [botPref] = useState(computerBotChoice);
   const created = match.computer ?? null;
   const ai = useMemo(() => (created && botPref ? { ...created, bot: botPref } : created), [created, botPref]);
   // The computer's moves are recorded with the bot's version and how long it thought.

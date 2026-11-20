@@ -15,8 +15,8 @@ describe('registry', () => {
     // Object.prototype members are not bots.
     expect(resolveBot('toString')).toBe(randomBot);
     expect(resolveBot('constructor')).toBe(randomBot);
-    expect(BOT_CHOICES.map((b) => b.id)).toEqual(['random', 'pass', 'heuristic', 'heuristic2', 'heuristic2-v20']);
-    expect(Object.keys(BOTS)).toEqual(['random', 'pass', 'heuristic', 'heuristic2', 'heuristic2-v20']);
+    expect(BOT_CHOICES.map((b) => b.id)).toEqual(['random', 'pass', 'heuristic', 'heuristic2', 'heuristic2-t0', 'heuristic2-v20']);
+    expect(Object.keys(BOTS)).toEqual(['random', 'pass', 'heuristic', 'heuristic2', 'heuristic2-t0', 'heuristic2-v20']);
   });
 
   it('describes itself', () => {

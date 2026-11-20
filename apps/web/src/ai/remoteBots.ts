@@ -4,6 +4,8 @@ import { findBot, loadManifest, registerBot, registerManifestBots, remoteBot, ty
 export const BOT_ENDPOINTS_KEY = 'asl.botEndpoints';
 /** The bot the player chose to play "The computer" (overrides the bot the match was created with). */
 export const COMPUTER_BOT_KEY = 'asl.computerBot';
+/** The bot that plays "The computer" in a browser that has not chosen one: the newest tuned Heuristic 2 snapshot. */
+export const DEFAULT_COMPUTER_BOT = 'heuristic2-t0';
 
 export interface StoredEndpoints {
   endpoints: string[];
@@ -43,6 +45,11 @@ export function readComputerBot(): string | null {
   } catch {
     return null;
   }
+}
+
+/** The player's saved choice, else `DEFAULT_COMPUTER_BOT`. The default is never written to storage, so a later change of it reaches everyone who has not chosen. */
+export function computerBotChoice(): string {
+  return readComputerBot() ?? DEFAULT_COMPUTER_BOT;
 }
 
 export function writeComputerBot(id: string): void {

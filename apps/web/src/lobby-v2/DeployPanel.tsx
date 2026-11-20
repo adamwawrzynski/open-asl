@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router';
 import { fixturesFor } from '@asl/content';
 import { scenarioRuleset, type ScenarioDef } from '@asl/rules';
 import { ModelPicker } from '../match/ModelPicker';
-import { readComputerBot, writeComputerBot } from '../ai/remoteBots';
+import { computerBotChoice, writeComputerBot } from '../ai/remoteBots';
 import { ARENA_SCENARIOS, arenaSetupPath } from '../match/arenaSetup';
 import { COMPUTER_AVAILABLE, COMPUTER_NAME, RANDOM_SIDE, computerSides, rankFor, type Competition, type MatchMode, type MatchVisibility, type Pace } from '@asl/platform';
 import { useMember } from '../auth/AuthProvider';
@@ -56,7 +56,7 @@ export function DeployPanel({ scenario, challengeUid }: { scenario: ScenarioDef;
   // Games against the computer are public unless the player says otherwise: public ones get a report and a record entry.
   const [computerVisibility, setComputerVisibility] = useState<MatchVisibility>('public');
   // Which bot plays "The computer": a preference of this browser (the match and the server do not know it).
-  const [computerBot, setComputerBot] = useState(() => readComputerBot() ?? 'random');
+  const [computerBot, setComputerBot] = useState(computerBotChoice);
   const pickComputerBot = (id: string) => { setComputerBot(id); writeComputerBot(id); };
   const humanSide = computerSide && humanChoices.includes(computerSide) ? computerSide : (humanChoices[0] ?? scenario.sides[0]!.side);
   const effectiveVisibility = competition === 'ranked' ? 'public' : visibility;
