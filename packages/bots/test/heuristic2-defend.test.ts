@@ -7,7 +7,7 @@ import { heuristic2Bot, passBot, randomBot } from '../src';
 import type { BotRuntime } from '../src';
 import { newMemory } from '../src/heuristic2/context';
 import type { H2Context } from '../src/heuristic2/context';
-import { counterattackers, defenderPosture } from '../src/heuristic2/defend';
+import { counterattackers, defenderPosture, planCounterattack } from '../src/heuristic2/defend';
 import { DEFAULT_PARAMS2 } from '../src/heuristic2/params';
 import { buildTurnPlan } from '../src/heuristic2/plan';
 import type { StackInfo } from '../src/heuristic2/roles';
@@ -103,6 +103,39 @@ describe('counterattackers', () => {
     expect([...m.entries()].sort()).toEqual([
       ['a', 'L'],
       ['c', 'd4'],
+    ]);
+  });
+});
+
+describe('planCounterattack: the ratio is that of the stack actually sent', () => {
+  const s4 = { ...stack('a', 'd2'), fp: 4 };
+  const s8 = { ...stack('b', 'd3'), fp: 8 };
+  /** Distance as the reach cost; a stack at `d9` cannot reach this turn. */
+  const reach = (s: StackInfo, hex: HexId): number => (s.hex === 'd9' ? Infinity : dist(s.hex, hex));
+
+  it('no counterattack when only the aggregate reaching FP is enough', () => {
+    // Aggregate 12 / 5 = 2.4 >= 1.5, but the nearest reaching stack (fp 4) alone: 0.8.
+    expect(planCounterattack(['L'], [s8, s4], reach, () => 5, BUDGET, P).size).toBe(0);
+  });
+
+  it('sends the nearest reaching stack when it is strong enough alone', () => {
+    const near8 = { ...stack('b', 'd1'), fp: 8 };
+    // 8 / 5 = 1.6 >= 1.5.
+    expect([...planCounterattack(['L'], [near8, s4], reach, () => 5, BUDGET, P).entries()]).toEqual([['b', 'L']]);
+  });
+
+  it('a stack that cannot reach this turn is never the one sent (nor counted)', () => {
+    const far = { ...stack('z', 'd9'), fp: 20 };
+    expect(planCounterattack(['L'], [far], reach, () => 5, BUDGET, P).size).toBe(0);
+    expect(planCounterattack(['L'], [far], reach, () => 0, BUDGET, P).size).toBe(0);
+  });
+
+  it('an empty lost hex is retaken by the nearest reaching stack; stacks are consumed in hex order', () => {
+    const m = planCounterattack(['L', 'd4'], [s4, s8], reach, (h) => (h === 'L' ? 0 : 5), BUDGET, P);
+    // L (empty): s4 (nearest). d4: s8 is left, 8 / 5 = 1.6.
+    expect([...m.entries()].sort()).toEqual([
+      ['a', 'L'],
+      ['b', 'd4'],
     ]);
   });
 });
@@ -216,7 +249,7 @@ describe('heuristic2 as the defender', () => {
 });
 
 describe('defender prep fire and the next Defensive Fire Phase', () => {
-  it('demo-armor d0 (vs heuristic2 attacker): units that prep fired fire in the opponent DFPh', async () => {
+  it('demo-armor d0 (vs heuristic2 attacker): no defender unit keeps a Prep Fire marker into the attacker Player Turn', async () => {
     const sc = scenarioById('demo-armor')!;
     const def = defenderOf(sc);
     const prepFired = new Set<PieceId>();

@@ -81,6 +81,48 @@ export function counterattackers(
   return out;
 }
 
+/**
+ * Counterattack orders as `defendAssignments` gives them: `counterattackers` with `dist` = `reach` (the path cost, or
+ * Infinity when the stack cannot reach the hex this turn) and, as the force ratio of a lost hex, the FP of the one stack
+ * `counterattackers` sends there (the nearest reaching stack not yet ordered, ties by key) over `foeFp(hex)` (the visible
+ * enemy FP in and next to it); Infinity for an empty hex with a stack to send, 0 without one. Stacks are consumed in
+ * the order of `lost`, exactly as `counterattackers` consumes them.
+ */
+export function planCounterattack(
+  lost: HexId[],
+  reserves: StackInfo[],
+  reach: (s: StackInfo, hex: HexId) => number,
+  foeFp: (hex: HexId) => number,
+  budget: TurnBudget,
+  p: Heuristic2Params,
+): Map<string, HexId> {
+  const atHex = new Map<HexId, StackInfo[]>();
+  for (const s of reserves) atHex.set(s.hex, [...(atHex.get(s.hex) ?? []), s]);
+  /** `counterattackers` sees hexes only: the cheapest of the reserve stacks in hex `a` (one per hex on the map, as a rule). */
+  const dist = (a: HexId, b: HexId): number => Math.min(Infinity, ...(atHex.get(a) ?? []).map((s) => reach(s, b)));
+  const used = new Set<string>();
+  const ratio = (hex: HexId): number => {
+    let pick: StackInfo | undefined;
+    let pickD = Infinity;
+    for (const s of reserves) {
+      if (used.has(s.key)) continue;
+      const d = dist(s.hex, hex);
+      if (!Number.isFinite(d)) continue;
+      if (pick === undefined || d < pickD || (d === pickD && s.key < pick.key)) {
+        pick = s;
+        pickD = d;
+      }
+    }
+    if (!pick) return 0;
+    const foe = foeFp(hex);
+    const r = foe > 0 ? pick.fp / foe : Infinity;
+    // `counterattackers` orders this very stack when the ratio passes: mirror its consumption.
+    if (r >= p.pCounterattackRatio) used.add(pick.key);
+    return r;
+  };
+  return counterattackers(lost, reserves, ratio, dist, budget, p);
+}
+
 const inPlace = (stack: StackInfo): Assignment => ({ stack, role: 'hold', goalId: null, goalHex: stack.hex, path: null });
 const holdAt = (stack: StackInfo, goalHex: HexId | null): Assignment => ({ stack, role: 'hold', goalId: null, goalHex, path: null });
 
@@ -161,7 +203,8 @@ export function defendAssignments(
     const exitDist = (h: HexId): number => Math.min(...exits.map((x) => hexDistance(env, h, x)));
     const ranked = goalHexes.map((h) => ({ h, d: exitDist(h) })).sort((a, b) => a.d - b.d || byStr(a.h, b.h));
     const placed = new Map<string, HexId>();
-    const able = stacks.filter((s) => !s.broken);
+    // Leader-only stacks (no FP) do not block.
+    const able = stacks.filter((s) => !s.broken && s.fp > 0);
     for (const { h } of ranked) {
       let best: StackInfo | undefined;
       let bestD = Infinity;
@@ -177,7 +220,7 @@ export function defendAssignments(
       placed.set(best.key, h);
     }
     const assignments = stacks.map((s): Assignment => {
-      if (s.broken) return inPlace(s);
+      if (s.broken || s.fp <= 0) return inPlace(s);
       const g = placed.get(s.key) ?? nearestOf(env, s.hex, goalHexes);
       return g === undefined ? inPlace(s) : holdAt(s, g);
     });
@@ -206,17 +249,17 @@ export function defendAssignments(
     }
     return r;
   };
-  const ratio = (hex: HexId): number => {
-    let own = 0;
-    for (const s of reserves) {
-      const r = pathOf(s, hex);
-      if (r.reachable && r.turnsNeeded <= 1) own += s.fp;
-    }
+  // A stack counts for a lost hex only when its path reaches it this turn; its distance is then the path cost.
+  const reach = (st: StackInfo, hex: HexId): number => {
+    const r = pathOf(st, hex);
+    return r.reachable && r.turnsNeeded <= 1 ? r.cost : Infinity;
+  };
+  const foeFp = (hex: HexId): number => {
     let foe = 0;
     for (const e of enemies) if (hexDistance(env, e.hex, hex) <= 1) foe += e.fp;
-    return foe > 0 ? own / foe : own > 0 ? Infinity : 0;
+    return foe;
   };
-  const attacks = counterattackers(lost, reserves, ratio, (a, b) => hexDistance(env, a, b), budget, p);
+  const attacks = planCounterattack(lost, reserves, reach, foeFp, budget, p);
   const retaken: HexId[] = [];
   for (const s of reserves) {
     const hex = attacks.get(s.key);
