@@ -4,7 +4,7 @@ import { moveState } from '../src/sk1/movement';
 import { sk2CoreModules } from '../src/sk2';
 import { sk3CoreModules } from '../src/sk3';
 import { defaultVca } from '../src/sk3/vehicles';
-import { RU_VS_GE, act, makeEngine } from './fixtures';
+import { COUNTERS, RU_VS_GE, act, makeEngine } from './fixtures';
 
 /*
  * A scenario force that enters "having already expended" MP or MF (S36: AFV enter with half their MP spent, `mpSpent: 'half'`).
@@ -51,11 +51,15 @@ const placed = (engine: Engine, state: GameState, id: string, vehicle: boolean) 
 };
 
 describe("entering with MP/MF already expended (sk-s36 'half')", () => {
-  it("resolves 'half' to a number per vehicle (rounded up) and leaves Infantry untouched", () => {
+  it("resolves 'half' to a number per vehicle (not rounded) and leaves Infantry untouched", () => {
     const { state } = enterGame({ mpSpent: 'half' });
     expect(byDef(state, 'ru.T34M43')[0]!.tags['entryMfSpent']).toBe(8);
-    // 17 MP: half is 8.5, so 9 are spent and 8 remain.
-    expect(byDef(state, 'ru.T34M41')[0]!.tags['entryMfSpent']).toBe(9);
+    // 17 MP: half is 8.5 (a fraction stays, as it always did for vehicles).
+    expect(byDef(state, 'ru.T34M41')[0]!.tags['entryMfSpent']).toBe(8.5);
+    for (const p of units(state)) {
+      const d = COUNTERS[p.defId]!;
+      if (d.kind === 'vehicle') expect(p.tags['entryMfSpent']).toBe(d.mp / 2);
+    }
     for (const p of byDef(state, 'ru.447')) expect(p.tags['entryMfSpent']).toBeUndefined();
     for (const p of Object.values(state.pieces)) expect(typeof p.tags['entryMfSpent']).not.toBe('string');
   });
@@ -67,7 +71,7 @@ describe("entering with MP/MF already expended (sk-s36 'half')", () => {
     let s = act(engine, state, { type: 'vmove.start', vehicle: id }).state;
     const ms = moveState(engine.env(s))!;
     expect(ms.allowance[id]).toBe(17);
-    expect(ms.spent[id]).toBe(9);
+    expect(ms.spent[id]).toBe(8.5);
     // Walk on at every opportunity: the total never passes the allowance, and it runs out.
     for (let i = 0; i < 40; i++) {
       const step = engine.legalActions(s, 'ru').find((a) => a.type === 'move.step');

@@ -14,14 +14,13 @@ export const ENTRY_SPENT_TAG = 'entryMfSpent';
  * The MF/MP a counter of an entering force starts with already expended, or undefined for none.
  *
  * A number (`mfSpent`, `mpSpent`) applies to every counter of the force, as it always has. `mpSpent: 'half'` (S36: "AFV
- * having expended half of their MP") applies to vehicles only: each spends half its printed MP allowance, and a
- * fraction rounds the spent amount UP (the vehicle keeps the smaller remainder: the rules text is silent on rounding,
- * so this takes the cautious side). Infantry and other counters of the same force are not AFV and enter with their
- * full MF.
+ * having expended half of their MP") applies to vehicles only: each spends half its printed MP allowance. There is no
+ * rounding (the rules text is silent on it): a fraction stays, as it always did for vehicles (a 13-MP IS-2 has spent 6.5).
+ * Infantry and other counters of the same force are not AFV and enter with their full MF.
  */
 export function entrySpentFor(setup: Extract<ScenarioForce['setup'], { kind: 'enter' }>, def: CounterDef): number | undefined {
   const spent = setup.mfSpent ?? setup.mpSpent;
-  if (spent === 'half') return isVehicleDef(def) ? Math.ceil(def.mp / 2) : undefined;
+  if (spent === 'half') return isVehicleDef(def) ? def.mp / 2 : undefined;
   return spent ? spent : undefined;
 }
 

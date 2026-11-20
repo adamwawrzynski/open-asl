@@ -1380,9 +1380,9 @@ describe('S36 Satisfaction and Confidence', () => {
     const { state } = newGame(S36, 's36-entry', { los: 'grid' });
     const ru = Object.values(state.pieces).filter((p) => p.side === 'ru' && p.tags['force'] === S36.forces.findIndex((f) => f.id === 'ru'));
     const spent = (def: string) => ru.filter((p) => p.defId === def).map((p) => p.tags['entryMfSpent']);
-    // T-34/85: 16 MP; IS-2: 13 MP, half is 6.5 and the spent amount rounds up.
+    // T-34/85: 16 MP; IS-2: 13 MP, half is 6.5 (no rounding, as before).
     expect(spent('ru.T3485')).toEqual([8, 8, 8, 8]);
-    expect(spent('ru.IS2')).toEqual([7]);
+    expect(spent('ru.IS2')).toEqual([6.5]);
     for (const p of ru.filter((q) => !['ru.T3485', 'ru.IS2'].includes(q.defId))) expect(p.tags).not.toHaveProperty('entryMfSpent');
     for (const p of Object.values(state.pieces)) expect(typeof p.tags['entryMfSpent']).not.toBe('string');
   });
