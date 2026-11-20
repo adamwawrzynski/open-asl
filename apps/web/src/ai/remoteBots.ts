@@ -1,4 +1,5 @@
 import { findBot, loadManifest, registerBot, registerManifestBots, remoteBot, type BotRuntime } from '@asl/bots';
+import { defaultLevel, resolveLevel, type Level, type LevelTable } from './levels';
 
 /** Where the player's remote bot addresses (single bots and bot lists) are remembered in this browser. */
 export const BOT_ENDPOINTS_KEY = 'asl.botEndpoints';
@@ -7,6 +8,8 @@ export const COMPUTER_BOT_KEY = 'asl.computerBot';
 /** The bot that plays "The computer" in a browser that has not chosen one: the newest tuned Heuristic 2 snapshot. */
 export const DEFAULT_COMPUTER_BOT = 'heuristic2-t0';
 
+/** The strength level the player chose per bot: a JSON map from bot id to level id. The default level is never stored. */
+export const COMPUTER_BOT_LEVEL_KEY = 'asl.computerBotLevel';
 export interface StoredEndpoints {
   endpoints: string[];
   manifests: string[];
@@ -55,6 +58,48 @@ export function computerBotChoice(): string {
 export function writeComputerBot(id: string): void {
   try {
     localStorage.setItem(COMPUTER_BOT_KEY, id);
+  } catch {
+    // A private window: the choice lasts this visit only.
+  }
+}
+
+/** The remembered level ids by bot id. Unavailable or corrupt storage means none; entries that are not strings are dropped. */
+export function readComputerBotLevels(): Record<string, string> {
+  const levels: Record<string, string> = {};
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(COMPUTER_BOT_LEVEL_KEY) ?? 'null');
+    if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
+      for (const [bot, level] of Object.entries(raw)) if (typeof level === 'string') levels[bot] = level;
+    }
+  } catch {
+    // Unavailable or corrupt storage: nothing is remembered.
+  }
+  return levels;
+}
+
+/**
+ * The level `botId` plays at: the remembered one, else (also when the remembered id is not in `table` any more) the
+ * table's default. `table` must be a valid table (exactly one default level).
+ */
+export function computerBotLevel(botId: string, table: LevelTable): Level {
+  return resolveLevel(table, readComputerBotLevels()[botId])!;
+}
+
+/**
+ * Remembers `levelId` for `botId`. The default level is never written: choosing it removes the entry (and the key, when no
+ * other bot has one). A no-op where storage is unavailable.
+ */
+export function writeComputerBotLevel(botId: string, levelId: string, table: LevelTable): void {
+  const levels = readComputerBotLevels();
+  if (levelId === defaultLevel(table)?.id) {
+    if (!(botId in levels)) return;
+    delete levels[botId];
+  } else {
+    levels[botId] = levelId;
+  }
+  try {
+    if (Object.keys(levels).length === 0) localStorage.removeItem(COMPUTER_BOT_LEVEL_KEY);
+    else localStorage.setItem(COMPUTER_BOT_LEVEL_KEY, JSON.stringify(levels));
   } catch {
     // A private window: the choice lasts this visit only.
   }
