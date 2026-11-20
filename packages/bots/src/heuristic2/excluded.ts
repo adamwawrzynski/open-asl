@@ -15,8 +15,24 @@ export interface ExcludedPair {
 }
 
 export const H2_EXCLUDED: readonly ExcludedPair[] = [
-  { scenario: 'sk-s34', side: 'ge', reason: 'suspected: exit VP not reachable within the turn limit (diagnosis §7)', evidence: 'pending feasibility run' },
-  { scenario: 'sk-s36', side: 'ru', reason: 'suspected: exit VP not reachable within the turn limit (diagnosis §7)', evidence: 'pending feasibility run' },
+  {
+    scenario: 'lma-5',
+    side: 'am',
+    reason: 'doubtful: no win vs pass; the goal "a unit of each company in one building by the end of an MPh" has no static bound (Item Company enters only on Turn 2)',
+    evidence: 'feasibility run 2026-11-20: default 0/10, all-in 0/10, bound open (no static bound for forcesInBuilding with a later entry)',
+  },
+  {
+    scenario: 'sk-s32',
+    side: 'ge',
+    reason: 'doubtful: no win vs pass; 18 VP needed (control of building hexes plus Gun kills), the bot reaches 12 VP by the last MPh',
+    evidence: 'feasibility run 2026-11-20: default 0/10, all-in 0/10, bound 24/18',
+  },
+  {
+    scenario: 'sk-s36',
+    side: 'ru',
+    reason: 'doubtful: pre-existing rules bug (card mpSpent "half" is cast to a number, so entering infantry has unlimited MF); measured wins and losses are distorted',
+    evidence: 'feasibility run 2026-11-20: default 10/10, all-in 10/10 (every win is a Turn 4 sudden death at the per-phase action cap, not a real result), bound 28/20',
+  },
 ];
 
 /** Whether `side` of `scenarioId` is on the exclusion list. */

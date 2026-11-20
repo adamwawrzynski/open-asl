@@ -26,13 +26,14 @@ describe('H2_EXCLUDED', () => {
     expect(new Set(keys).size).toBe(keys.length);
   });
 
-  it('flags the suspected exit scenarios and not an ordinary one', () => {
-    expect(isExcluded('sk-s34', 'ge')).toBe(true);
+  it('flags the measured exclusions and not an ordinary scenario', () => {
+    // sk-s34 was a suspect, but measured feasible (10/10 vs pass): not excluded.
+    expect(isExcluded('sk-s34', 'ge')).toBe(false);
     expect(isExcluded('sk-s36', 'ru')).toBe(true);
     expect(isExcluded('sk-s7', 'am')).toBe(false);
   });
 
   it('isExcluded is false for the defender side of an excluded scenario', () => {
-    expect(isExcluded('sk-s34', 'ru')).toBe(false);
+    expect(isExcluded('sk-s32', 'ru')).toBe(false);
   });
 });
