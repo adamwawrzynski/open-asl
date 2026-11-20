@@ -29,7 +29,10 @@ describe('H2_EXCLUDED', () => {
   it('flags the measured exclusions and not an ordinary scenario', () => {
     // sk-s34 was a suspect, but measured feasible (10/10 vs pass): not excluded.
     expect(isExcluded('sk-s34', 'ge')).toBe(false);
-    expect(isExcluded('sk-s36', 'ru')).toBe(true);
+    // sk-s36 was excluded while the entry-MF rules bug existed; fixed, and measured feasible.
+    expect(isExcluded('sk-s36', 'ru')).toBe(false);
+    expect(isExcluded('lma-5', 'am')).toBe(true);
+    expect(isExcluded('sk-s32', 'ge')).toBe(true);
     expect(isExcluded('sk-s7', 'am')).toBe(false);
   });
 
