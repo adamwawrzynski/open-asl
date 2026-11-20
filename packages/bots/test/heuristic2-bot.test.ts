@@ -34,7 +34,10 @@ describe('mergeParams2', () => {
     expect(DEFAULT_PARAMS2.pBlockerRangeFactor).toBe(2);
     expect(DEFAULT_PARAMS2.pVehicleRange).toBe(6);
     expect(mergeParams2({ pMinDemand: 2 }).pMinDemand).toBe(2);
-    expect(Object.keys(DEFAULT_PARAMS2)).toHaveLength(39);
+    expect(Object.keys(DEFAULT_PARAMS2)).toHaveLength(40)
+    expect(DEFAULT_PARAMS2.fireEndBelow).toBe(0.3);
+    expect(DEFAULT_PARAMS2.pDefFireEndBelow).toBe(0.15);
+    expect(mergeParams2({ pDefFireEndBelow: 0.2 }).pDefFireEndBelow).toBe(0.2);
   });
 });
 

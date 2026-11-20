@@ -168,6 +168,23 @@ describe('relevance and scoreFire2', () => {
     const ctx = ctxOf(engine, view, 'br', legal, mergeParams2({ fireEndBelow: 1e9 }));
     expect(chooseFire(ctx, plan, legal)).toBeNull();
   }, 180_000);
+
+  it('the end threshold is fireEndBelow for an attacker (plan.posture null) and pDefFireEndBelow for a defender', async () => {
+    const { engine, view, legal, plan } = await firstPfph();
+    const best = Math.max(...legal.map((a) => scoreFire2(ctxOf(engine, view, 'br', legal), plan, a)).filter((s): s is number => s !== null));
+    expect(Number.isFinite(best)).toBe(true);
+    // A best score between the two thresholds: the defender takes it, the attacker ends the phase.
+    const between = mergeParams2({ fireEndBelow: best + 0.01, pDefFireEndBelow: best - 0.01 });
+    const attacker = plan;
+    const defender: TurnPlan = { ...plan, posture: 'hold' };
+    expect(attacker.posture).toBeNull();
+    expect(chooseFire(ctxOf(engine, view, 'br', legal, between), attacker, legal)).toBeNull();
+    expect(chooseFire(ctxOf(engine, view, 'br', legal, between), defender, legal)).not.toBeNull();
+    // And the other way round: the defender's own (stricter) threshold applies to it, not fireEndBelow.
+    const strictDef = mergeParams2({ fireEndBelow: best - 0.01, pDefFireEndBelow: best + 0.01 });
+    expect(chooseFire(ctxOf(engine, view, 'br', legal, strictDef), attacker, legal)).not.toBeNull();
+    expect(chooseFire(ctxOf(engine, view, 'br', legal, strictDef), defender, legal)).toBeNull();
+  }, 180_000);
 });
 
 describe('ordnance', () => {

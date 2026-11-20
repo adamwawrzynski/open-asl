@@ -40,6 +40,12 @@ export interface Heuristic2Params {
   wFire: number;
   /** Do not fire when the best fire scores below this value. */
   fireEndBelow: number;
+  /**
+   * `fireEndBelow` of a side that only defends (no offensive victory conditions of its own). Lower than the attacker's:
+   * a defender has no blockers, so a target outside the goal region scores `wOtherTarget` and 0.3 would drop every
+   * defensive shot with an outcome value below 0.5 (diagnosis M1-heuristic2-defender, C1).
+   */
+  pDefFireEndBelow: number;
   /** Weight of breaking a target. */
   wBreak: number;
   /** Weight of pinning a target. */
@@ -114,6 +120,7 @@ export const DEFAULT_PARAMS2: Heuristic2Params = {
   wPreserve: 1.0,
   wFire: 1.0,
   fireEndBelow: 0.3,
+  pDefFireEndBelow: 0.15,
   wBreak: 1.0,
   wPin: 0.5,
   wKill: 1.2,

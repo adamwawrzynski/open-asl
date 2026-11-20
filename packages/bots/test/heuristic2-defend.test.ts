@@ -277,7 +277,7 @@ describe('defender plans', () => {
 // games
 
 describe('heuristic2 as the defender', () => {
-  it.each(['d0', 'd1'])('sk-s8 %s: the defender never steps onto the exit hexes (vs random)', async (seed) => {
+  it.each(['d0', 'd1'])('sk-s8 %s: no defender stack ever ends its movement on the exit hexes (vs random)', async (seed) => {
     const sc = scenarioById('sk-s8')!;
     const def = defenderOf(sc);
     const att = attackerOf(sc);
@@ -288,9 +288,11 @@ describe('heuristic2 as the defender', () => {
       seed,
       bots: seat(sc, def, heuristic2Bot, randomBot),
       onDecision: (ev) => {
-        if (ev.side !== def || ev.action.type !== 'move.step' || typeof ev.action.to !== 'string') return;
-        const to = hexOfLoc(ev.action.to);
-        if (exits.has(to)) bad.push(`turn ${ev.view.turn}: ${to}`);
+        // Outside its own Movement Phase (a stack may cross an exit hex on the way to its goal hex, but must not stay).
+        if (ev.real.attacker !== def || ev.real.phase === 'MPh') return;
+        for (const pc of Object.values(ev.real.pieces)) {
+          if (pc.side === def && pc.loc.kind === 'hex' && exits.has(pc.loc.hex)) bad.push(`turn ${ev.real.turn} ${ev.real.phase}: ${pc.loc.hex}`);
+        }
       },
     });
     expect(m.capped).toBe(false);
