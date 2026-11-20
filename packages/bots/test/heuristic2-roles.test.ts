@@ -120,6 +120,25 @@ describe('assignRoles', () => {
     }
   });
 
+  it('verb afv: a vehicle supports only a blocker within pAfvSupportRange, else it is RESERVE; other verbs are unchanged', () => {
+    const stacks = [stack('a'), stack('near', { vehicle: 'near', hex: 'hn', mf: 12 }), stack('far', { vehicle: 'far', hex: 'hf', mf: 12 }), stack('inf', { hex: 'hi' })];
+    const paths = { a: path(1) };
+    const blockerLos = new Map<string, HexId[]>(['near', 'far', 'inf'].map((k) => [k, ['B']]));
+    const range = P.pAfvSupportRange;
+    const dist = (from: HexId): number => (from === 'hf' ? range + 1 : range);
+    const afv = assignRoles(input(stacks, paths, { demand: 1, verb: 'afv', blockerLos, dist }), P);
+    expect(roleOf(afv, 'near')).toBe('support');
+    expect(roleOf(afv, 'far')).toBe('reserve');
+    // An infantry stack is not subject to the range.
+    expect(roleOf(afv, 'inf')).toBe('support');
+    // The same far vehicle still supports under another verb, and with no distance function the rule is off.
+    const control = assignRoles(input(stacks, paths, { demand: 1, verb: 'control', blockerLos, dist }), P);
+    expect(roleOf(control, 'far')).toBe('support');
+    expect(roleOf(assignRoles(input(stacks, paths, { demand: 1, verb: 'afv', blockerLos }), P), 'far')).toBe('support');
+    // A larger range keeps it.
+    expect(roleOf(assignRoles(input(stacks, paths, { demand: 1, verb: 'afv', blockerLos, dist }), { ...P, pAfvSupportRange: range + 1 }), 'far')).toBe('support');
+  });
+
   it('keeps pMinSupportShare of the FP as SUPPORT when blockers are seen, MANEUVER staying ≥ demand', () => {
     // Three MANEUVER candidates see a blocker; the three others neither move nor see one (no support FP at first).
     const stacks = [

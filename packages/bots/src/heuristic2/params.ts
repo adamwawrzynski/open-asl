@@ -86,6 +86,13 @@ export interface Heuristic2Params {
   // vehicles
   /** Most turret changes a vehicle makes in one Player Turn. */
   pMaxTurretChanges: number;
+  // --- vehicle support range (Task 8 fix round) ---
+  /**
+   * With verb `afv` a vehicle is SUPPORT (fires, does not move) only while a blocker it sees lies within this many hexes;
+   * farther away it is RESERVE and free to move up in the MPh.
+   */
+  pAfvSupportRange: number;
+  // --- end of vehicle support range ---
   // booleans
   /** Advance into Close Combat. */
   useCcAdvance: boolean;
@@ -134,6 +141,9 @@ export const DEFAULT_PARAMS2: Heuristic2Params = {
   wLossRatio: 0.5,
   pSecretLengthMargin: 1,
   pMaxTurretChanges: 1,
+  // --- vehicle support range (Task 8 fix round) ---
+  pAfvSupportRange: 5,
+  // --- end of vehicle support range ---
   useCcAdvance: true,
   vehiclesEnter: true,
   secretLengthLongest: true,
