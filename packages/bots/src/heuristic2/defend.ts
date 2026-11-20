@@ -98,7 +98,11 @@ export function planCounterattack(
 ): Map<string, HexId> {
   const atHex = new Map<HexId, StackInfo[]>();
   for (const s of reserves) atHex.set(s.hex, [...(atHex.get(s.hex) ?? []), s]);
-  /** `counterattackers` sees hexes only: the cheapest of the reserve stacks in hex `a` (one per hex on the map, as a rule). */
+  /**
+   * `counterattackers` sees hexes only: the cheapest reach of the reserve stacks in hex `a` (one per hex on the map, as a
+   * rule). With two stacks in `a` it may belong to a different stack than the one its key tie-break picks; such an order
+   * is dropped below (the stack picked must itself reach `hex` this turn).
+   */
   const dist = (a: HexId, b: HexId): number => Math.min(Infinity, ...(atHex.get(a) ?? []).map((s) => reach(s, b)));
   const used = new Set<string>();
   const ratio = (hex: HexId): number => {
@@ -120,7 +124,12 @@ export function planCounterattack(
     if (r >= p.pCounterattackRatio) used.add(pick.key);
     return r;
   };
-  return counterattackers(lost, reserves, ratio, dist, budget, p);
+  const orders = counterattackers(lost, reserves, ratio, dist, budget, p);
+  for (const [key, hex] of orders) {
+    const s = reserves.find((r) => r.key === key);
+    if (!s || !Number.isFinite(reach(s, hex))) orders.delete(key);
+  }
+  return orders;
 }
 
 const inPlace = (stack: StackInfo): Assignment => ({ stack, role: 'hold', goalId: null, goalHex: stack.hex, path: null });
@@ -265,7 +274,8 @@ export function defendAssignments(
     const hex = attacks.get(s.key);
     if (hex === undefined) continue;
     const path = pathOf(s, hex);
-    if (!path.reachable || !Number.isFinite(path.turnsNeeded)) continue;
+    // Only a stack that reaches the hex this turn (`reach`: reachable and turnsNeeded <= 1) is sent.
+    if (!Number.isFinite(reach(s, hex)) || !path.reachable) continue;
     result.set(s.key, { stack: s, role: 'maneuver', goalId: null, goalHex: hex, path });
     retaken.push(hex);
   }

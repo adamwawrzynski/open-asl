@@ -36,23 +36,31 @@ function infantryOf(engine: Engine, state: GameState, side: SideId): PieceId[] {
 }
 
 describe('heuristic2 movement vs pass', () => {
-  const crossroads: MatchRecord[] = [];
+  const SEEDS = ['d0', 'd1', 'd2'];
+  /** The three demo-crossroads games, played once (lazily) and shared, so each test is independent of the others under `-t`. */
+  let crossroadsGames: Promise<MatchRecord[]> | undefined;
+  const crossroads = (): Promise<MatchRecord[]> =>
+    (crossroadsGames ??= (async () => {
+      const out: MatchRecord[] = [];
+      for (const seed of SEEDS) out.push(await attack('demo-crossroads', seed));
+      return out;
+    })());
 
-  it.each(['d0', 'd1', 'd2'])('demo-crossroads %s wins', async (seed) => {
-    const m = await attack('demo-crossroads', seed);
-    crossroads.push(m);
+  it.each(SEEDS)('demo-crossroads %s wins', async (seed) => {
+    const m = (await crossroads())[SEEDS.indexOf(seed)]!;
     expect(m.capped).toBe(false);
     expect(m.winner).toBe(m.attacker);
     expect(m.sides[m.attacker]!.actions).toBeLessThanOrEqual(1500);
   }, 120_000);
 
-  it('demo-crossroads: fewer than 15% zero-step moves across the three games', () => {
-    expect(crossroads).toHaveLength(3);
-    const starts = crossroads.reduce((s, m) => s + m.sides[m.attacker]!.moveStarts, 0);
-    const zero = crossroads.reduce((s, m) => s + m.sides[m.attacker]!.zeroStepMoves, 0);
+  it('demo-crossroads: fewer than 15% zero-step moves across the three games', async () => {
+    const games = await crossroads();
+    expect(games).toHaveLength(3);
+    const starts = games.reduce((s, m) => s + m.sides[m.attacker]!.moveStarts, 0);
+    const zero = games.reduce((s, m) => s + m.sides[m.attacker]!.zeroStepMoves, 0);
     expect(starts).toBeGreaterThan(0);
     expect(zero / starts).toBeLessThan(0.15);
-  });
+  }, 120_000);
 
   it.each(['sk-s7', 'sk-s8'])('%s d0 wins', async (id) => {
     const m = await attack(id, 'd0');

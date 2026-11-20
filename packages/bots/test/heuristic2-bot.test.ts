@@ -6,7 +6,7 @@ import { findBot, heuristic2Bot, makeHeuristic2Bot, passBot, randomBot } from '.
 import type { BotChoose, BotRuntime } from '../src';
 import { DEFAULT_PARAMS2, mergeParams2 } from '../src/heuristic2/params';
 import { isH2End, narrowestEnd } from '../src/heuristic2/context';
-import { createHeuristic2Policy } from '../src/heuristic2/policy';
+import { createHeuristic2Policy, policyDiagnostics } from '../src/heuristic2/policy';
 import { advanceUntil, attackerOf, playMatch } from './harness';
 
 /** `bot` on `side`, `opp` on every other side. */
@@ -34,7 +34,7 @@ describe('mergeParams2', () => {
     expect(DEFAULT_PARAMS2.pBlockerRangeFactor).toBe(2);
     expect(DEFAULT_PARAMS2.pVehicleRange).toBe(6);
     expect(mergeParams2({ pMinDemand: 2 }).pMinDemand).toBe(2);
-    expect(Object.keys(DEFAULT_PARAMS2)).toHaveLength(42);
+    expect(Object.keys(DEFAULT_PARAMS2)).toHaveLength(39);
   });
 });
 
@@ -113,6 +113,26 @@ describe('heuristic2 skeleton', () => {
     const req = { view, legal, rand: () => 0.5 } as unknown as BotChoose;
     expect(policy(req)).toBe(legal[0]); // the first non-end action of the pair reaches the cap
     expect(policy(req)).toBe(legal[0]); // at the cap, with nothing to end with
+  }, 120_000);
+
+  it('never rejects: a throw in the plan / handler step is counted and a legal action still comes back', async () => {
+    const sc = scenarioById('demo-crossroads')!;
+    const side = attackerOf(sc);
+    const { engine, state } = await advanceUntil({ scenario: sc, seed: 'd0', until: (s) => s.phase === 'MPh' && s.attacker === side });
+    const view = redactState(engine, state, side);
+    const legal = engine.legalActions(state, side);
+    expect(legal.length).toBeGreaterThan(0);
+    // `onPlan` runs inside `currentPlan`, i.e. inside step (P): a throwing hook forces the guard.
+    const policy = createHeuristic2Policy({ scenario: sc, side, engine, seed: 'd0' }, DEFAULT_PARAMS2, {
+      onPlan: () => {
+        throw new Error('forced');
+      },
+    });
+    const before = policyDiagnostics.dispatchErrors;
+    const a = policy({ view, legal, rand: () => 0.5 } as unknown as BotChoose);
+    expect(legal).toContain(a);
+    expect(policyDiagnostics.dispatchErrors).toBe(before + 1);
+    expect(isH2End(a) || a === legal[0]).toBe(true);
   }, 120_000);
 
   it('counts vmove.end as an end action', () => {

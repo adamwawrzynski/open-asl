@@ -130,13 +130,27 @@ describe('planCounterattack: the ratio is that of the stack actually sent', () =
     expect(planCounterattack(['L'], [far], reach, () => 0, BUDGET, P).size).toBe(0);
   });
 
-  it('an empty lost hex is retaken by the nearest reaching stack; stacks are consumed in hex order', () => {
-    const m = planCounterattack(['L', 'd4'], [s4, s8], reach, (h) => (h === 'L' ? 0 : 5), BUDGET, P);
-    // L (empty): s4 (nearest). d4: s8 is left, 8 / 5 = 1.6.
+  it('an empty lost hex is retaken by the nearest reaching stack; a stack ordered for one hex is not counted for the next', () => {
+    const far8 = { ...stack('b', 'd6'), fp: 8 };
+    // L is empty: s4 (d2, nearest) is sent. d1 (foe 5): s4 is nearest but already ordered, so the ratio is that of s8:
+    // 8 / 5 = 1.6 >= 1.5. Without the consumption the ratio would be s4's 4 / 5 = 0.8 and d1 would get no order.
+    const m = planCounterattack(['L', 'd1'], [s4, far8], reach, (h) => (h === 'L' ? 0 : 5), BUDGET, P);
     expect([...m.entries()].sort()).toEqual([
       ['a', 'L'],
-      ['b', 'd4'],
+      ['b', 'd1'],
     ]);
+  });
+
+  it('two stacks in one hex: the one that reaches only in more than one turn is never sent', () => {
+    // `counterattackers` sees hexes: both stacks of d2 have the same distance (the cheaper reach), so the key tie-break
+    // picks `a`, which cannot reach this turn. It must not be sent.
+    const slow = { ...stack('a', 'd2'), fp: 20 };
+    const quick = { ...stack('b', 'd2'), fp: 20 };
+    const reachOne = (s: StackInfo, hex: HexId): number => (s.key === 'a' ? Infinity : dist(s.hex, hex));
+    const m = planCounterattack(['L'], [slow, quick], reachOne, () => 5, BUDGET, P);
+    expect(m.has('a')).toBe(false);
+    // A stack alone in its hex that reaches is still sent.
+    expect([...planCounterattack(['L'], [quick], reachOne, () => 5, BUDGET, P).keys()]).toEqual(['b']);
   });
 });
 

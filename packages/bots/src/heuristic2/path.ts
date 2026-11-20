@@ -43,7 +43,15 @@ export interface PathResult {
   turnsNeeded: number;
 }
 
-const UNREACHABLE: PathResult = { reachable: false, goal: null, hexes: [], mf: Infinity, cost: Infinity, turnsNeeded: Infinity };
+/** The shared "no path" result: frozen (with its `hexes`), so a caller cannot corrupt every later unreachable answer. */
+const UNREACHABLE: Readonly<PathResult> = Object.freeze({
+  reachable: false,
+  goal: null,
+  hexes: Object.freeze([] as HexId[]) as HexId[],
+  mf: Infinity,
+  cost: Infinity,
+  turnsNeeded: Infinity,
+});
 
 interface Entry {
   hex: HexId;

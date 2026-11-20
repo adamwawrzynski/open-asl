@@ -105,7 +105,7 @@ it.skipIf(!REPORT)('acceptance report', () => {
   const lines = readJsonl(OUT);
   const records = lines.filter((x): x is MatchSummary => !isError(x));
   const errors = lines.filter(isError);
-  const report = summarise(records, H2_EXCLUDED);
+  const report = summarise(records, H2_EXCLUDED, errors.length);
   const parts = [
     '# Heuristic 2 acceptance matrix',
     '',

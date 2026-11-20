@@ -53,6 +53,15 @@ const h2vsPass = (scenario: string, n: number, wins: number) => games(n, wins, {
 const crit = (r: AcceptanceReport, id: string) => r.criteria.find((c) => c.id === id)!;
 
 describe('summarise', () => {
+  it('C0 passes with no game errors and fails on any', () => {
+    const base = h2vsPass('s1', 3, 3);
+    expect(crit(summarise(base, []), 'C0').pass).toBe(true);
+    expect(crit(summarise(base, [], 0), 'C0').pass).toBe(true);
+    const bad = crit(summarise(base, [], 2), 'C0');
+    expect(bad.pass).toBe(false);
+    expect(bad.value).toContain('2');
+  });
+
   it('C1a needs every scenario at 0.90, C1b only 0.85 overall', () => {
     const r = summarise([...h2vsPass('s1', 10, 9), ...h2vsPass('s2', 10, 8)], []);
     expect(crit(r, 'C1a').pass).toBe(false);
@@ -156,5 +165,7 @@ describe('renderReport', () => {
     const md = renderReport(summarise([...h2vsPass('s1', 10, 9)], []));
     expect(md.split('\n').some((l) => l.startsWith('| C1a |'))).toBe(true);
     expect(md).toContain('| s1 |');
+    expect(md.split('\n').some((l) => l.startsWith('| C0 |') && l.endsWith('| pass |'))).toBe(true);
+    expect(renderReport(summarise([...h2vsPass('s1', 10, 9)], [], 1)).split('\n').some((l) => l.startsWith('| C0 |') && l.endsWith('| FAIL |'))).toBe(true);
   });
 });

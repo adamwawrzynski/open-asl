@@ -12,7 +12,8 @@
  *  P.  Turn plan (`currentPlan`) and the Prep Fire gate: in the side's own PFPh every fire action (`GATED_FIRE_TYPES`)
  *      whose units (`firingUnits`: firers, SW and weapon holders, directing leaders) include a unit that is not SUPPORT
  *      or HOLD in the plan is removed from `legal`; then `chooseVehicle`, `chooseMove`, `chooseFire` on
- *      that `legal`, the first non-null wins.
+ *      that `legal`, the first non-null wins. A throw anywhere in this step is counted (`policyDiagnostics.dispatchErrors`)
+ *      and the decision falls through to rules 4 and default, so `choose` never rejects.
  *  4.  Rally: `rally.rally`, `rally.selfRally`, `rally.dmRemove`, then the `rout.step` farthest from the nearest
  *      visible enemy unit.
  *  default: the narrowest end action, else the first legal action.
@@ -29,9 +30,15 @@ import { currentPlan, hexDistance } from './plan';
 import type { TurnPlan } from './plan';
 import { chooseVehicle } from './vehicle';
 
+/**
+ * Throws the dispatcher swallowed (a bug in step (P) would otherwise reject `choose` and stall the game): `dispatchErrors`
+ * counts the decisions whose plan / phase handlers threw and fell through to rally, rout and the default end action.
+ * Diagnostic shared state, not part of the bot's behaviour; reset it in tests.
+ */
+export const policyDiagnostics = { dispatchErrors: 0 };
+
 /** Rally actions in order of preference. */
 const RALLY_PREFERENCE = ['rally.rally', 'rally.selfRally', 'rally.dmRemove'];
-
 
 /** A visible enemy unit on the map (stand-ins included; SW, guns and wrecks are not units). */
 function isEnemyUnit(env: QueryEnv, p: Piece, side: SideId): boolean {
@@ -81,9 +88,10 @@ function chooseLength(c: H2Context): Action | undefined {
 }
 
 /**
- * Prep Fire Phase actions that mark the units taking part (they may not move afterwards), exhaustively: the rules'
- * PFPh actions of the attacker are `fire`, `fire.ordnance`, `fire.pf` (Panzerfaust), `fire.kindle` and `fire.extinguish`
- * (full-ASL Flame actions; TI). Defensive (`defFire*`, `reactionFire`) and Smoke actions are not PFPh actions.
+ * Prep Fire Phase actions that mark the units taking part (they may not move afterwards): the rules' PFPh actions of
+ * the attacker `fire`, `fire.ordnance`, `fire.pf` (Panzerfaust), `fire.kindle` and `fire.extinguish` (full-ASL Flame
+ * actions; TI). Not exhaustive of every PFPh action: `entrench.attempt` is deliberately not gated, and defensive
+ * (`defFire*`, `reactionFire`) and Smoke actions are not PFPh actions.
  */
 export const GATED_FIRE_TYPES: readonly string[] = ['fire', 'fire.ordnance', 'fire.pf', 'fire.kindle', 'fire.extinguish'];
 
@@ -181,11 +189,17 @@ export function createHeuristic2Policy(init: BotInit, p: Heuristic2Params, hooks
     const end = narrowestEnd(c.legal);
     if (end && (mem.counts.get(`${c.view.turn}|${c.view.phase}`) ?? 0) >= p.maxActionsPerPhase) return take(c, end);
 
-    // (P) Turn plan, Prep Fire gate and the phase handlers.
-    const plan = currentPlan(c);
-    const legal = c.view.phase === 'PFPh' && c.view.attacker === c.side ? pfphGate(c.env, plan, c.legal) : c.legal;
-    const handled = chooseVehicle(c, plan, legal) ?? chooseMove(c, plan, legal) ?? chooseFire(c, plan, legal);
-    if (handled) return take(c, handled);
+    // (P) Turn plan, Prep Fire gate and the phase handlers. A throw here must never reject `choose`: it is counted and
+    // the decision falls through to rally, rout and the default end action.
+    let legal = c.legal;
+    try {
+      const plan = currentPlan(c);
+      legal = c.view.phase === 'PFPh' && c.view.attacker === c.side ? pfphGate(c.env, plan, c.legal) : c.legal;
+      const handled = chooseVehicle(c, plan, legal) ?? chooseMove(c, plan, legal) ?? chooseFire(c, plan, legal);
+      if (handled) return take(c, handled);
+    } catch {
+      policyDiagnostics.dispatchErrors++;
+    }
 
     // (4) Rally and rout.
     for (const t of RALLY_PREFERENCE) {

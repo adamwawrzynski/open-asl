@@ -46,6 +46,7 @@ const NONE: Outcome = Object.freeze({ elim: 0, brk: 0, pin: 0 });
 /**
  * Throws this module swallowed (a rules regression would otherwise only show as fire that is never chosen):
  * `outcomeThrows` counts infantry attacks whose IFT path threw in `scoreFire2` (scored as no outcome). Reset it in tests.
+ * Test / diagnostic-only shared state (module-level, mutable, shared by every session): never read by the bot's decisions.
  */
 export const fireDiagnostics = { outcomeThrows: 0 };
 

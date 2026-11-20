@@ -1,22 +1,16 @@
 /** Tunable weights and limits of the Heuristic 2 (maneuver-first) bot. Every tunable lives here so CMA-ES can optimise it. */
 export interface Heuristic2Params {
   // movement / path
-  /** Weight of progress toward the goal (objective value of a path). */
-  wObjective: number;
   /** Weight of the expected fire a path is exposed to (penalty). */
   wPathExposure: number;
   /** Weight of the cover a path offers. */
   wPathCover: number;
-  /** Weight of staying close to friendly stacks. */
-  wCohesion: number;
   /** A move is stopped when the threat of the next hex exceeds this (scaled by the stack's strength). */
   pStopThreat: number;
   /** Weight of the turn pressure: how much the remaining turn budget pushes stacks forward. */
   wUrgency: number;
   /** With this many own Player Turns (or fewer) left, every stack in reach goes all in. */
   pAllInTurns: number;
-  /** End the movement of a stack when the best step scores below this value. */
-  endBelow: number;
   /** Hard cap on non-end actions taken in one `(turn, phase)` pair. */
   maxActionsPerPhase: number;
   // roles / plan
@@ -33,7 +27,7 @@ export interface Heuristic2Params {
   pBlockerRangeFactor: number;
   /** Normal range assumed for a vehicle stack's machine guns when looking for blockers. */
   pVehicleRange: number;
-  /** Number of spare targets a support stack keeps before it is released to maneuver. */
+  /** Extra `controlHexes` goal hexes the plan adds on top of those still required (the nearest to the own stacks). */
   pSpareTargets: number;
   /** A goal branch is replaced only when another is better by this margin (hysteresis). */
   pSwitchMargin: number;
@@ -103,14 +97,11 @@ export interface Heuristic2Params {
 }
 
 export const DEFAULT_PARAMS2: Heuristic2Params = {
-  wObjective: 1,
   wPathExposure: 1.0,
   wPathCover: 0.5,
-  wCohesion: 0.2,
   pStopThreat: 2.0,
   wUrgency: 2.0,
   pAllInTurns: 1.5,
-  endBelow: 0,
   maxActionsPerPhase: 150,
   pManeuverSurplus: 1.5,
   pMinSupportShare: 0.25,

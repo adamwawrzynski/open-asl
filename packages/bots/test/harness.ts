@@ -113,6 +113,9 @@ class SideTally {
   record(a: Action, view: GameState): void {
     const st = this.stats;
     st.actions++;
+    // NOTE: R1's `isEndAction` lacks `vmove.end`, so a `vmove.end` counts here as a non-end action, whereas Heuristic 2's
+    // loop cap (`isH2End` in src/heuristic2/context.ts) treats it as an end. With vehicles `maxNonEndPerPair` may thus
+    // exceed `maxActionsPerPhase` by the `vmove.end`s; do not "fix" R1's END_TYPES for this.
     if (!isEndAction(a)) {
       st.nonEndActions++;
       const key = `${view.turn}|${view.phase}`;

@@ -51,6 +51,10 @@ export interface H2Context {
  * Whether `a` ends something, for the loop cap of Heuristic 2: the shared `isEndAction` plus `vmove.end` (which
  * `END_TYPES` lacks). Ending a vehicle's move is the narrowest end of a vehicle decision (`narrowestEnd`), so it must
  * not count against the cap: otherwise the cap could be exceeded by the very end actions it forces.
+ *
+ * NOTE: the test harness (`test/harness.ts`, `maxNonEndPerPair`) uses R1's `isEndAction` only, so it counts `vmove.end`
+ * as a NON-end action; on a game with vehicles its per-pair maximum can therefore exceed the cap by the `vmove.end`s.
+ * R1's `END_TYPES` is deliberately left alone.
  */
 export function isH2End(a: Action): boolean {
   return isEndAction(a) || a.type === 'vmove.end';

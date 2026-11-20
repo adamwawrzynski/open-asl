@@ -1,8 +1,9 @@
 /**
- * Pure acceptance report of Heuristic 2: criteria C1a..C6 and the per-scenario win-rate table, computed from the
+ * Pure acceptance report of Heuristic 2: criteria C0..C6 and the per-scenario win-rate table, computed from the
  * `MatchSummary` records of `acceptance.eval.ts`. No I/O, no randomness.
  *
  * Which games feed which criterion (the bots are told apart by their ids: `heuristic2`, `heuristic` = R1, `pass`, `random`):
+ *   C0             the number of games that threw or played an illegal action (the `errors` count passed to `summarise`).
  *   C1a, C1b, C3   Heuristic 2 as the attacker vs `pass` / `random`; scenarios whose attacker side is excluded are left out.
  *   C2             Heuristic 2 as the defender vs the `pass` attacker, every scenario.
  *   C4a, C4b       Heuristic 2 vs R1 in both seatings (C4a) and R1 vs R1 (C4b baseline); both seatings of a scenario whose
@@ -73,7 +74,8 @@ function tally(games: Game[], won: (g: Game) => boolean): { wins: number; n: num
   return { wins, n: games.length, rate: rate(wins, games.length) };
 }
 
-export function summarise(records: MatchSummary[], excluded: readonly ExcludedPair[]): AcceptanceReport {
+/** `errors` is the number of games that threw (thrown or illegal action); it is not part of `records`. */
+export function summarise(records: MatchSummary[], excluded: readonly ExcludedPair[], errors = 0): AcceptanceReport {
   const all = records.map(resolve);
   const isExcluded = (g: Game): boolean => excluded.some((e) => e.scenario === g.r.scenarioId && e.side === g.attSide);
   const kept = all.filter((g) => !isExcluded(g));
@@ -92,6 +94,9 @@ export function summarise(records: MatchSummary[], excluded: readonly ExcludedPa
     return m;
   };
   const criteria: Criterion[] = [];
+
+  // C0: no game errors.
+  criteria.push({ id: 'C0', text: 'no game errors (thrown/illegal)', value: `${errors} error(s)`, pass: errors === 0 });
 
   // C1a / C1b: the attacker vs pass.
   const c1 = byScenario(h2AttPass);
