@@ -24,6 +24,9 @@ export type GoalVerb =
   | 'veto'
   | 'fallback';
 
+/** Verbs of goals the attacker can reach and the defender still undo before the end of the game. */
+export const REVERSIBLE_VERBS: ReadonlySet<GoalVerb> = new Set<GoalVerb>(['control', 'presence', 'together', 'vpTally', 'clear']);
+
 /** What the plan has to do for each victory-condition kind; a kind not listed here (`custom`) is a `fallback`. */
 export const VERB_OF_KIND: Readonly<Record<string, GoalVerb>> = {
   all: 'all',
@@ -365,8 +368,9 @@ function pickChild(children: Goal[], cost: (g: Goal) => number, prev: ReadonlySe
  * The branch to pursue. Over the roots (an OR) and every `any` the child with the lowest finite cost is taken (with
  * hysteresis against `prev`, the ids chosen last time); an `all` keeps every non-veto child. `leaves` are the
  * non-composite, non-veto, non-achieved goals under the chosen branches, `chosen` the ids of the chosen root and `any`
- * children. With `keepAchieved` (the defender reading the attacker's tree) the achieved leaves are kept too, except the
- * `exit` ones: a goal the attacker has reached can still be undone (Control, presence, ...), an exit cannot.
+ * children. With `keepAchieved` (the defender reading the attacker's tree) the achieved leaves of `REVERSIBLE_VERBS` are
+ * kept too: a goal the attacker has reached can still be undone (Control, presence, ...). Every other achieved leaf
+ * (`exit`, `guns`, `killCvp`, `afv`, `losFp`, `fallback`) is dropped as ever.
  */
 export function selectActive(
   tree: GoalTree,
@@ -393,7 +397,7 @@ export function selectActive(
       case 'veto':
         return;
       default:
-        if (!g.achieved || (keepAchieved && g.verb !== 'exit')) leaves.push(g);
+        if (!g.achieved || (keepAchieved && REVERSIBLE_VERBS.has(g.verb))) leaves.push(g);
     }
   };
   const root = pickChild(tree.roots, cost, prev, switchMargin);

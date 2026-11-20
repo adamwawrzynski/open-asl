@@ -323,8 +323,9 @@ export function scoreFire2(ctx: H2Context, plan: TurnPlan, a: Action): number | 
 }
 
 /**
- * The fire action to take: the best `scoreFire2` when it is at least `fireEndBelow` (`pDefFireEndBelow` for a defending
- * side, `plan.posture !== null`), else null (leave the decision to the next handler, which ends the phase). Exact ties go to the smallest firer key (sorted firer ids), then `rand`.
+ * The fire action to take: the best `scoreFire2` when it is at least `fireEndBelow` (`pDefFireEndBelow` for a
+ * defending side, `plan.posture !== null`), else null (leave the decision to the next handler, which ends the phase).
+ * Exact ties go to the smallest firer key (sorted firer ids), then `rand`.
  */
 export function chooseFire(ctx: H2Context, plan: TurnPlan, legal: Action[]): Action | null {
   let best: { a: Action; key: string }[] = [];

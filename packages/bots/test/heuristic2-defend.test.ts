@@ -7,13 +7,15 @@ import { heuristic2Bot, passBot, randomBot } from '../src';
 import type { BotRuntime } from '../src';
 import { newMemory } from '../src/heuristic2/context';
 import type { H2Context } from '../src/heuristic2/context';
-import { counterattackers, defenderPosture, planCounterattack } from '../src/heuristic2/defend';
+import { counterattackers, defenderPosture, defendAssignments, planCounterattack } from '../src/heuristic2/defend';
 import { DEFAULT_PARAMS2 } from '../src/heuristic2/params';
 import { buildTurnPlan } from '../src/heuristic2/plan';
+import { ownStacks } from '../src/heuristic2/roles';
 import type { StackInfo } from '../src/heuristic2/roles';
+import { buildThreatMap } from '../src/heuristic2/threat';
 import type { TurnBudget } from '../src/heuristic2/turns';
-import { vetoPenalty } from '../src/heuristic2/turns';
-import { buildGoalTree } from '../src/heuristic2/vc';
+import { turnBudget, vetoPenalty } from '../src/heuristic2/turns';
+import { buildGoalTree, selectActive } from '../src/heuristic2/vc';
 import type { Goal, GoalTree } from '../src/heuristic2/vc';
 import { advanceUntil, attackerOf, playMatch } from './harness';
 
@@ -95,6 +97,31 @@ describe('defenderPosture once the attacker goal is achieved', () => {
     expect(defenderPosture(treeOf(goal('g', 'exit', [], true)))).toBe('clear');
     expect(defenderPosture(treeOf(goal('g', 'exit', [], false)))).toBe('exit');
   });
+
+  // Only the reversible verbs are read once achieved; every other achieved leaf is dropped as before the change.
+  it.each(['exit', 'guns', 'killCvp', 'afv', 'losFp', 'fallback'] as const)('an achieved %s leaf is dropped: the same leaves and posture as without the option', (verb) => {
+    const t = treeOf(goal('g', verb, [], true));
+    expect(selectActive(t, () => 1, new Set(), 0, true).leaves).toEqual([]);
+    expect(selectActive(t, () => 1, new Set(), 0, true)).toEqual(selectActive(t, () => 1, new Set(), 0));
+    expect(defenderPosture(t)).toBe('clear');
+  });
+
+  it.each(['control', 'presence', 'together', 'vpTally', 'clear'] as const)('an achieved %s leaf is kept by keepAchieved only', (verb) => {
+    const t = treeOf(goal('g', verb, [], true));
+    expect(selectActive(t, () => 1, new Set(), 0).leaves).toEqual([]);
+    expect(selectActive(t, () => 1, new Set(), 0, true).leaves.map((l) => l.id)).toEqual(['g']);
+  });
+
+  it.each(['guns', 'killCvp'] as const)('an achieved %s leaf gives no goal hexes: defendAssignments is `clear` with none, as before', async (verb) => {
+    const { att, def, ctx } = await defenderStart('sk-s7');
+    const opponent: GoalTree = { ...treeOf({ ...goal('g', verb, [], true), targets: [{ id: 't', hexes: ['zH3'], owner: null, units: [], value: 0 }] }), side: att };
+    const stacks = ownStacks(ctx.env, def);
+    const r = defendAssignments(ctx.env, def, stacks, opponent, buildThreatMap(ctx.env, def, P), turnBudget(ctx.env, def, P), P);
+    expect(r.posture).toBe('clear');
+    expect(r.goalHexes).toEqual([]);
+    expect(r.extraPenalty).toBe(P.wPreserve);
+    for (const a of r.assignments) expect(a.goalHex).toBe(a.stack.hex);
+  }, 120_000);
 
   it('a tree with vetoes only is still `clear`', () => {
     expect(defenderPosture(treeOf(goal('r', 'all', [goal('v', 'veto')])))).toBe('clear');
@@ -249,7 +276,7 @@ describe('defender plans', () => {
     expect(plan.goalHexes).toContain(lost);
   }, 120_000);
 
-  it('sk-s7: the attacker has ACHIEVED its control goal: posture stays hold and the goal hexes stay', async () => {
+  it('sk-s7: the attacker has ACHIEVED its control goal: posture stays hold and the lost hexes are counterattacked', async () => {
     const sc = scenarioById('sk-s7')!;
     const def = defenderOf(sc);
     const att = attackerOf(sc);
@@ -267,8 +294,11 @@ describe('defender plans', () => {
     expect(control.achieved).toBe(true);
     const plan = buildTurnPlan(ctx);
     expect(plan.posture).toBe('hold');
-    expect(plan.goalHexes.length).toBeGreaterThan(0);
-    // The goal hexes are the attacker's (control) targets, as before the goal was achieved.
+    // Every target hex is the attacker's, so the control leaf itself gives no goal hex (`goalHexesFor`: unheld targets);
+    // the goal hexes are the lost hexes the defender sends counterattackers to (`retaken`, role maneuver).
+    const retaken = plan.assignments.filter((a) => a.role === 'maneuver').map((a) => a.goalHex!);
+    expect(retaken.length).toBeGreaterThan(0);
+    expect(plan.goalHexes).toEqual([...new Set(retaken)].sort());
     for (const h of plan.goalHexes) expect(targets).toContain(h);
   }, 120_000);
 });
