@@ -1,29 +1,290 @@
 /**
- * Defender postures of Heuristic 2 (the side has no offensive victory conditions). STUB with the final signature: the
- * postures (hold / against exit / against clear) are implemented in a later task; for now every stack holds in place.
+ * Defender postures of Heuristic 2 (the side has no offensive victory conditions), read from the attacker's goal tree
+ * (diagnosis §5.6):
+ *  - `hold` (the attacker must control / occupy): stacks on the attacker's goal hexes stay there, the others either
+ *    support (they see the approaches) or walk to an unoccupied goal hex; a goal hex the attacker has taken is
+ *    counterattacked when the local force ratio allows it;
+ *  - `exit` (the attacker must exit): stacks block the attacker's cheapest routes to the exit, never on the exit itself;
+ *  - `clear` (the attacker must kill or clear): every stack holds in place and the plan's veto penalty is raised by
+ *    `wPreserve` (a lower stop threshold).
+ * Only the redacted view is read; ties are broken by stack key and hex id, never by the RNG.
  */
 import type { HexId, QueryEnv, SideId } from '@asl/engine';
+import { controlledHexes, statics } from '@asl/rules';
 import type { Heuristic2Params } from './params';
+import { findPath } from './path';
+import { goalHexesFor, hexDistance, stackRange } from './plan';
 import type { Assignment, StackInfo } from './roles';
+import { buildThreatMap, enemyStacks } from './threat';
 import type { ThreatMap } from './threat';
 import type { TurnBudget } from './turns';
-import type { GoalTree } from './vc';
+import type { Goal, GoalTree, GoalVerb } from './vc';
+import { selectActive } from './vc';
 
 export type Posture = 'hold' | 'exit' | 'clear';
 
-/** Roles of a defending side from the attacker's goal tree. Stub: posture `hold`, every stack HOLD in place. */
+/** Attacker verbs that leave the defender nothing to hold: preserve the force instead. */
+const CLEAR_VERBS: ReadonlySet<GoalVerb> = new Set(['clear', 'afv', 'killCvp']);
+
+/** Attacker verbs whose targets are hexes the defender can lose (Control) and take back. */
+const CONTROL_VERBS: ReadonlySet<GoalVerb> = new Set(['control', 'vpTally']);
+
+const sortedUnique = (hs: Iterable<HexId>): HexId[] => [...new Set(hs)].sort();
+const byStr = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+/** The attacker's active leaves with every goal costing 1 (no hysteresis): the first branch of every OR. */
+function opponentLeaves(opponent: GoalTree): Goal[] {
+  return selectActive(opponent, () => 1, new Set(), 0).leaves;
+}
+
+/**
+ * The posture against `opponent`: `exit` when an active leaf (unit cost) has verb `exit`; else `clear` when every
+ * active leaf verb is `clear`, `afv` or `killCvp` (or there is none: only vetoes); else `hold`.
+ */
+export function defenderPosture(opponent: GoalTree): Posture {
+  const leaves = opponentLeaves(opponent);
+  if (leaves.some((l) => l.verb === 'exit')) return 'exit';
+  if (leaves.every((l) => CLEAR_VERBS.has(l.verb))) return 'clear';
+  return 'hold';
+}
+
+/**
+ * Counterattack orders: for each lost goal hex (in the given order) with `ratio(hex) ≥ pCounterattackRatio`, the
+ * nearest (`dist`) reserve stack not yet ordered, ties by key. Stack key → lost hex; empty when no own Movement Phase is
+ * left (`ownMphLeft < 1`).
+ */
+export function counterattackers(
+  lost: HexId[],
+  reserves: StackInfo[],
+  ratio: (hex: HexId) => number,
+  dist: (a: HexId, b: HexId) => number,
+  budget: TurnBudget,
+  p: Heuristic2Params,
+): Map<string, HexId> {
+  const out = new Map<string, HexId>();
+  if (budget.ownMphLeft < 1) return out;
+  for (const hex of lost) {
+    if (!(ratio(hex) >= p.pCounterattackRatio)) continue;
+    let best: StackInfo | undefined;
+    let bestD = Infinity;
+    for (const s of reserves) {
+      if (out.has(s.key)) continue;
+      const d = dist(s.hex, hex);
+      if (!Number.isFinite(d)) continue;
+      if (best === undefined || d < bestD || (d === bestD && s.key < best.key)) {
+        best = s;
+        bestD = d;
+      }
+    }
+    if (best) out.set(best.key, hex);
+  }
+  return out;
+}
+
+const inPlace = (stack: StackInfo): Assignment => ({ stack, role: 'hold', goalId: null, goalHex: stack.hex, path: null });
+const holdAt = (stack: StackInfo, goalHex: HexId | null): Assignment => ({ stack, role: 'hold', goalId: null, goalHex, path: null });
+
+/** The hex of `from` nearest to `hex` (ties by hex id); undefined when `from` is empty. */
+function nearestOf(env: QueryEnv, hex: HexId, from: readonly HexId[]): HexId | undefined {
+  let best: HexId | undefined;
+  let bestD = Infinity;
+  for (const h of from) {
+    const d = hexDistance(env, hex, h);
+    if (best === undefined || d < bestD || (d === bestD && h < best)) {
+      best = h;
+      bestD = d;
+    }
+  }
+  return best;
+}
+
+function losClear(env: QueryEnv, from: HexId, to: HexId): boolean {
+  if (from === to) return true;
+  return env.query('los.trace', { from, to }, { clear: true, hindrance: 0, parts: [] }).clear;
+}
+
+export interface DefendResult {
+  posture: Posture;
+  assignments: Assignment[];
+  /** The attacker's goal hexes of the posture (plus the lost hexes being counterattacked). */
+  goalHexes: HexId[];
+  /** Added to the plan's veto penalty: `wPreserve` in the `clear` posture, else 0. */
+  extraPenalty: number;
+}
+
+/**
+ * Roles of a defending side from the attacker's goal tree (see the module comment). The goal hexes of `hold` and
+ * `clear` are the attacker's own (`goalHexesFor` on the attacker's side of the view); those of `exit` the hexes of the
+ * attacker's cheapest paths to its exit hexes at distance ≥ 2 from every exit hex and free of visible attackers.
+ */
 export function defendAssignments(
-  _env: QueryEnv,
-  _side: SideId,
+  env: QueryEnv,
+  side: SideId,
   stacks: StackInfo[],
-  _opponent: GoalTree,
-  _threat: ThreatMap,
-  _budget: TurnBudget,
-  _p: Heuristic2Params,
-): { posture: Posture; assignments: Assignment[]; goalHexes: HexId[] } {
-  return {
-    posture: 'hold',
-    assignments: stacks.map((stack) => ({ stack, role: 'hold', goalId: null, goalHex: stack.hex, path: null })),
-    goalHexes: [],
+  opponent: GoalTree,
+  threat: ThreatMap,
+  budget: TurnBudget,
+  p: Heuristic2Params,
+): DefendResult {
+  const posture = defenderPosture(opponent);
+  const opp = opponent.side;
+  const leaves = opponentLeaves(opponent);
+  const map = statics(env).map;
+  const attackerGoals = (): HexId[] => (opp === '' ? [] : sortedUnique(leaves.flatMap((l) => goalHexesFor(env, opp, l, p))));
+
+  if (posture === 'clear') {
+    return { posture, assignments: stacks.map(inPlace), goalHexes: attackerGoals(), extraPenalty: p.wPreserve };
+  }
+
+  const enemies = enemyStacks(env, side, p);
+  const enemyAt = new Set(enemies.map((s) => s.hex));
+
+  if (posture === 'exit') {
+    const exits = sortedUnique(leaves.flatMap((l) => (l.verb === 'exit' ? (l.exit?.hexes ?? []) : []))).filter((h) => !!map.hex(h));
+    const goals = new Set<HexId>();
+    if (exits.length > 0) {
+      // The attacker's view of the danger: the fire of our own stacks.
+      const attThreat = buildThreatMap(env, opp, p);
+      const attEnemies = enemyStacks(env, opp, p);
+      for (const a of attackerSources(env, opp)) {
+        const r = findPath(env, opp, { units: a.units, from: a.from, goals: exits, threat: attThreat, enemies: attEnemies }, p);
+        if (!r.reachable) continue;
+        for (const h of r.hexes) {
+          if (!map.hex(h) || enemyAt.has(h)) continue;
+          if (exits.every((x) => hexDistance(env, h, x) >= 2)) goals.add(h);
+        }
+      }
+    }
+    const goalHexes = sortedUnique(goals);
+    // The block nearest the exit first: goal hexes by their distance to the nearest exit hex (then id), each taken by
+    // the nearest unbroken stack not yet placed (ties by key); stacks left over hold on the goal hex nearest to them.
+    const exitDist = (h: HexId): number => Math.min(...exits.map((x) => hexDistance(env, h, x)));
+    const ranked = goalHexes.map((h) => ({ h, d: exitDist(h) })).sort((a, b) => a.d - b.d || byStr(a.h, b.h));
+    const placed = new Map<string, HexId>();
+    const able = stacks.filter((s) => !s.broken);
+    for (const { h } of ranked) {
+      let best: StackInfo | undefined;
+      let bestD = Infinity;
+      for (const s of able) {
+        if (placed.has(s.key)) continue;
+        const d = hexDistance(env, s.hex, h);
+        if (best === undefined || d < bestD || (d === bestD && s.key < best.key)) {
+          best = s;
+          bestD = d;
+        }
+      }
+      if (!best) break;
+      placed.set(best.key, h);
+    }
+    const assignments = stacks.map((s): Assignment => {
+      if (s.broken) return inPlace(s);
+      const g = placed.get(s.key) ?? nearestOf(env, s.hex, goalHexes);
+      return g === undefined ? inPlace(s) : holdAt(s, g);
+    });
+    return { posture, assignments, goalHexes, extraPenalty: 0 };
+  }
+
+  // hold
+  const goals = attackerGoals();
+  const goalSet = new Set(goals);
+  const owners = controlledHexes(env);
+  const lost = sortedUnique(leaves.filter((l) => CONTROL_VERBS.has(l.verb)).flatMap((l) => l.targets.flatMap((t) => t.hexes))).filter(
+    (h) => !!map.hex(h) && owners[h] === opp,
+  );
+  const result = new Map<string, Assignment>();
+  for (const s of stacks) if (s.broken || (!s.offboard && goalSet.has(s.hex))) result.set(s.key, inPlace(s));
+
+  // Counterattack the lost hexes: own FP that reaches the hex this turn against the visible enemy FP in and next to it.
+  const reserves = stacks.filter((s) => !result.has(s.key) && !s.offboard && s.fp > 0);
+  const pathTo = new Map<string, ReturnType<typeof findPath>>();
+  const pathOf = (s: StackInfo, hex: HexId) => {
+    const k = `${s.key}|${hex}`;
+    let r = pathTo.get(k);
+    if (!r) {
+      r = findPath(env, side, { units: s.units, from: s.hex, goals: [hex], threat, enemies }, p);
+      pathTo.set(k, r);
+    }
+    return r;
   };
+  const ratio = (hex: HexId): number => {
+    let own = 0;
+    for (const s of reserves) {
+      const r = pathOf(s, hex);
+      if (r.reachable && r.turnsNeeded <= 1) own += s.fp;
+    }
+    let foe = 0;
+    for (const e of enemies) if (hexDistance(env, e.hex, hex) <= 1) foe += e.fp;
+    return foe > 0 ? own / foe : own > 0 ? Infinity : 0;
+  };
+  const attacks = counterattackers(lost, reserves, ratio, (a, b) => hexDistance(env, a, b), budget, p);
+  const retaken: HexId[] = [];
+  for (const s of reserves) {
+    const hex = attacks.get(s.key);
+    if (hex === undefined) continue;
+    const path = pathOf(s, hex);
+    if (!path.reachable || !Number.isFinite(path.turnsNeeded)) continue;
+    result.set(s.key, { stack: s, role: 'maneuver', goalId: null, goalHex: hex, path });
+    retaken.push(hex);
+  }
+
+  // The others: SUPPORT when they see an approach hex (next to a goal hex) within their normal range, else HOLD on the
+  // nearest unoccupied goal hex (one stack per hex, nearest pairs first), else in place.
+  const approaches = new Set<HexId>();
+  for (const g of goals) for (const n of map.hex(g) ? map.neighbors(g) : []) if (map.hex(n) && !goalSet.has(n)) approaches.add(n);
+  const approachList = [...approaches].sort();
+  const sees = (s: StackInfo): boolean => {
+    if (s.offboard || s.fp <= 0 || !map.hex(s.hex)) return false;
+    const range = stackRange(env, s, p);
+    return approachList.some((h) => map.distance(s.hex, h) <= range && losClear(env, s.hex, h));
+  };
+  const rest: StackInfo[] = [];
+  for (const s of stacks) {
+    if (result.has(s.key)) continue;
+    if (sees(s)) result.set(s.key, { stack: s, role: 'support', goalId: null, goalHex: null, path: null });
+    else rest.push(s);
+  }
+  const ownAt = new Set(stacks.filter((s) => !s.offboard).map((s) => s.hex));
+  const free = goals.filter((g) => !ownAt.has(g) && !enemyAt.has(g));
+  const pairs: { s: StackInfo; g: HexId; d: number }[] = [];
+  for (const s of rest) for (const g of free) pairs.push({ s, g, d: hexDistance(env, s.hex, g) });
+  pairs.sort((a, b) => a.d - b.d || byStr(a.s.key, b.s.key) || byStr(a.g, b.g));
+  const taken = new Set<HexId>();
+  for (const { s, g, d } of pairs) {
+    if (result.has(s.key) || taken.has(g) || !Number.isFinite(d)) continue;
+    result.set(s.key, holdAt(s, g));
+    taken.add(g);
+  }
+  for (const s of rest) if (!result.has(s.key)) result.set(s.key, s.offboard ? holdAt(s, nearestOf(env, s.hex, goals) ?? null) : inPlace(s));
+
+  return {
+    posture,
+    assignments: stacks.map((s) => result.get(s.key)!),
+    goalHexes: sortedUnique([...goals, ...retaken]),
+    extraPenalty: 0,
+  };
+}
+
+/**
+ * The attacker's stacks as `findPath` sources: infantry by hex, each vehicle alone, off-board ones from their entry
+ * hex; only units with a real counter on the view (a "?" stand-in has no MF), sorted by group key.
+ */
+function attackerSources(env: QueryEnv, opp: SideId): { units: string[]; from: HexId }[] {
+  const counters = statics(env).counters;
+  const groups = new Map<string, { units: string[]; from: HexId }>();
+  for (const id of Object.keys(env.state.pieces).sort()) {
+    const pc = env.state.pieces[id]!;
+    if (pc.side !== opp) continue;
+    const d = counters[pc.defId];
+    if (!d || !['squad', 'hs', 'crew', 'leader', 'vehicle'].includes(d.kind) || pc.tags['wreck'] === true) continue;
+    const from = pc.loc.kind === 'hex' ? pc.loc.hex : pc.loc.kind === 'offboard' ? pc.loc.hex : undefined;
+    if (!from) continue;
+    const k = d.kind === 'vehicle' ? `v:${id}` : `${pc.loc.kind}:${from}`;
+    let g = groups.get(k);
+    if (!g) {
+      g = { units: [], from };
+      groups.set(k, g);
+    }
+    g.units.push(id);
+  }
+  return [...groups.keys()].sort().map((k) => groups.get(k)!);
 }

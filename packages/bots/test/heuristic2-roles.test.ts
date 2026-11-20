@@ -332,12 +332,13 @@ describe('turn plan', () => {
     expect(withStacks.assignments.filter((a) => a.role === 'maneuver').length).toBeGreaterThanOrEqual(1);
   }, 120_000);
 
-  it('sk-s8 defender: the first ge plan is not offensive and holds', async () => {
+  it('sk-s8 defender: the first ge plan is not offensive, posture exit, every stack HOLD', async () => {
     const sc = scenarioById('sk-s8')!;
     expect(attackerOf(sc)).toBe('am');
     const { plan } = await firstPlan('sk-s8', 'ge', passBot);
     expect(plan.tree.offensive).toBe(false);
-    expect(plan.posture).toBe('hold');
+    // Task 9: the attacker must exit, so the defender blocks (defend.ts); every stack is still HOLD.
+    expect(plan.posture).toBe('exit');
     expect(plan.opponent.offensive).toBe(true);
     expect(plan.assignments.every((a) => a.role === 'hold')).toBe(true);
   }, 120_000);

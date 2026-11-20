@@ -199,7 +199,7 @@ export function demandFor(env: QueryEnv, leaf: Goal): number {
 }
 
 /** Longest normal range of a stack's units and SW (a vehicle: `pVehicleRange`). */
-function stackRange(env: QueryEnv, s: StackInfo, p: Heuristic2Params): number {
+export function stackRange(env: QueryEnv, s: StackInfo, p: Heuristic2Params): number {
   if (s.vehicle !== null) return p.pVehicleRange;
   const { counters } = statics(env);
   const units = new Set(s.units);
@@ -276,7 +276,8 @@ export function buildTurnPlan(ctx: H2Context): TurnPlan {
       byUnit: byUnitOf(d.assignments),
       goalHexes: sortedUnique(d.goalHexes),
       blockers: [],
-      penalty,
+      // The `clear` posture preserves units: a higher penalty lowers the stop threshold.
+      penalty: penalty + d.extraPenalty,
       posture: d.posture,
     };
   }
