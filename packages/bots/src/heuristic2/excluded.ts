@@ -30,8 +30,10 @@ export const H2_EXCLUDED: readonly ExcludedPair[] = [
   {
     scenario: 'sk-s36',
     side: 'ru',
-    reason: 'doubtful: pre-existing rules bug (card mpSpent "half" is cast to a number, so entering infantry has unlimited MF); measured wins and losses are distorted',
-    evidence: 'feasibility run 2026-11-20: default 10/10, all-in 10/10 (every win is a Turn 4 sudden death at the per-phase action cap, not a real result), bound 28/20',
+    reason:
+      'excluded by controller ruling (deviates from "measured feasible: remove"): measured class is feasible, but the results are suspected to be distorted by a pre-existing rules bug (card mpSpent "half" cast as number at movement.ts:615, so entering infantry presumably has unlimited MF); re-measure after the rules fix',
+    evidence:
+      'feasibility run 2026-11-20: default 10/10, all-in 10/10, bound 28/20; wins end on Turn 4 by sudden death with 155 actions in one phase (inferred link to the bug); one traced game (d0): 48 exit VP, armour 36 (T3485 x4, IS2) and infantry 12, so armour alone meets the 20 VP and the wins may be legitimate',
   },
 ];
 
