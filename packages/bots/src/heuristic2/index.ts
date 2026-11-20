@@ -8,6 +8,7 @@ import { createHeuristic2Policy } from './policy';
 export * from './params';
 export * from './context';
 export * from './policy';
+export * from './excluded';
 
 /**
  * The Heuristic 2 bot with `over` applied on top of the default parameters. Every variant has the id `heuristic2` and
