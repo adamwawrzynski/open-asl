@@ -1,4 +1,5 @@
 import { findBot, type BotRuntime } from '@asl/bots';
+import { WITHHELD_BOTS } from './withheldBots';
 
 /**
  * Strength levels of a search bot (app-search-bots, APP-001..APP-003, APP-005, APP-006). A level is an app-side
@@ -47,15 +48,15 @@ export interface LevelSetup {
 }
 
 /** The shipped setup: no table, no dependencies, nothing withheld, so the app behaves exactly as before. */
-export const SHIPPED_LEVELS: LevelSetup = { tables: {}, deps: null, withheld: [] };
+export const SHIPPED_LEVELS: LevelSetup = { tables: {}, deps: null, withheld: WITHHELD_BOTS };
 
 export const DEFAULT_BOUND_MS = 100;
 
-/** The table of `botId`, sorted by increasing `sims`; null unless the bot has a table, is registered, and is not withheld. */
+/** The table of `botId` as it is (a valid table lists its levels in increasing `sims`, see `validateLevelTable`); null unless the bot has a table, is registered, and is not withheld. */
 export function levelsFor(botId: string, setup: LevelSetup = SHIPPED_LEVELS): LevelTable | null {
   if (!Object.hasOwn(setup.tables, botId)) return null;
   if (findBot(botId) === undefined || withheldFor(botId, setup) !== undefined) return null;
-  return [...setup.tables[botId]!].sort((a, b) => a.sims - b.sims);
+  return setup.tables[botId]!;
 }
 
 /** The level flagged as default, or undefined when the table has none. */
@@ -139,9 +140,11 @@ export function withhold(id: string, reason: string): Withheld {
   return { id, reason };
 }
 
-/** The entry of `botId` in the list of withheld bots, or undefined. */
+/** The entry of `botId` in the list of withheld bots, or undefined. An entry without a reason is a mistake in the list and throws, so the bot is never offered by accident. */
 export function withheldFor(botId: string, setup: Pick<LevelSetup, 'withheld'> = SHIPPED_LEVELS): Withheld | undefined {
-  return setup.withheld.find((w) => w.id === botId && w.reason.trim() !== '');
+  const entry = setup.withheld.find((w) => w.id === botId);
+  if (entry && entry.reason.trim() === '') throw new Error(`the withheld bot ${botId} has no reason`);
+  return entry;
 }
 
 export type BoundDecision =

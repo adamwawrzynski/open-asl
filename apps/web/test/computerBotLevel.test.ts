@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { registerBot, unregisterBot } from '@asl/bots';
-import { COMPUTER_BOT_LEVEL_KEY, COMPUTER_BOT_KEY, computerBotLevel, readComputerBotLevels, writeComputerBotLevel } from '../src/ai/remoteBots';
-import type { LevelTable } from '../src/ai/levels';
+import { COMPUTER_BOT_LEVEL_KEY, COMPUTER_BOT_KEY, DEFAULT_COMPUTER_BOT, computerBotChoice, computerBotLevel, computerLevelId, readComputerBotLevels, writeComputerBotLevel } from '../src/ai/remoteBots';
+import type { LevelSetup, LevelTable } from '../src/ai/levels';
 import { STUB_BOT_ID, STUB_DEFAULT_SIMS, makeStubSearchBot } from './helpers/stubSearchBot';
 
 const table: LevelTable = [
@@ -92,5 +92,49 @@ describe('the remembered level choice [APP-002]', () => {
     expect(readComputerBotLevels()).toEqual({});
     expect(computerBotLevel(STUB_BOT_ID, table).id).toBe('normal');
     expect(() => writeComputerBotLevel(STUB_BOT_ID, 'hard', table)).not.toThrow();
+  });
+});
+
+describe('the level map is read with own keys only [APP-002]', () => {
+  it('a bot id that is an Object.prototype member has no remembered level, and writing its default touches no storage', () => {
+    for (const id of ['toString', 'constructor', 'hasOwnProperty']) {
+      expect(computerBotLevel(id, table).id).toBe('normal');
+      const set = vi.spyOn(Storage.prototype, 'setItem');
+      const remove = vi.spyOn(Storage.prototype, 'removeItem');
+      writeComputerBotLevel(id, 'normal', table);
+      expect(set).not.toHaveBeenCalled();
+      expect(remove).not.toHaveBeenCalled();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('a stored __proto__ key does not leak into the map', () => {
+    localStorage.setItem(COMPUTER_BOT_LEVEL_KEY, '{"__proto__":"hard"}');
+    expect(computerBotLevel('anything', table).id).toBe('normal');
+    expect(computerBotLevel('__proto__', table).id).toBe('normal');
+  });
+});
+
+describe('the level the app plays at [APP-002, APP-006]', () => {
+  const setup: LevelSetup = {
+    tables: { [STUB_BOT_ID]: table },
+    deps: { factory: (c) => makeStubSearchBot(c), searchesIn: () => true, registeredDefaultSims: STUB_DEFAULT_SIMS },
+    withheld: [],
+  };
+
+  it('is the remembered level id of a tabled bot, else its default, and undefined for a bot without a table', () => {
+    expect(computerLevelId(STUB_BOT_ID, setup)).toBe('normal');
+    writeComputerBotLevel(STUB_BOT_ID, 'hard', table);
+    expect(computerLevelId(STUB_BOT_ID, setup)).toBe('hard');
+    expect(computerLevelId('random', setup)).toBeUndefined();
+    expect(computerLevelId(STUB_BOT_ID)).toBeUndefined();
+  });
+
+  it('the stored computer bot is played unless it is withheld, then the default opponent is', () => {
+    localStorage.setItem(COMPUTER_BOT_KEY, STUB_BOT_ID);
+    expect(computerBotChoice()).toBe(STUB_BOT_ID);
+    expect(computerBotChoice(setup)).toBe(STUB_BOT_ID);
+    expect(computerBotChoice({ ...setup, withheld: [{ id: STUB_BOT_ID, reason: 'blocks the page' }] })).toBe(DEFAULT_COMPUTER_BOT);
+    expect(localStorage.getItem(COMPUTER_BOT_KEY)).toBe(STUB_BOT_ID);
   });
 });

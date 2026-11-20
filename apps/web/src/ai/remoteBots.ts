@@ -1,5 +1,5 @@
 import { findBot, loadManifest, registerBot, registerManifestBots, remoteBot, type BotRuntime } from '@asl/bots';
-import { defaultLevel, resolveLevel, type Level, type LevelTable } from './levels';
+import { SHIPPED_LEVELS, defaultLevel, levelsFor, resolveLevel, withheldFor, type Level, type LevelSetup, type LevelTable } from './levels';
 
 /** Where the player's remote bot addresses (single bots and bot lists) are remembered in this browser. */
 export const BOT_ENDPOINTS_KEY = 'asl.botEndpoints';
@@ -50,9 +50,13 @@ export function readComputerBot(): string | null {
   }
 }
 
-/** The player's saved choice, else `DEFAULT_COMPUTER_BOT`. The default is never written to storage, so a later change of it reaches everyone who has not chosen. */
-export function computerBotChoice(): string {
-  return readComputerBot() ?? DEFAULT_COMPUTER_BOT;
+/**
+ * The player's saved choice, else `DEFAULT_COMPUTER_BOT`. The default is never written to storage, so a later change of it reaches everyone who has not chosen.
+ * A saved bot that is withheld (APP-006) is not played: the default is (the saved choice stays in storage).
+ */
+export function computerBotChoice(setup: Pick<LevelSetup, 'withheld'> = SHIPPED_LEVELS): string {
+  const saved = readComputerBot();
+  return saved !== null && withheldFor(saved, setup) === undefined ? saved : DEFAULT_COMPUTER_BOT;
 }
 
 export function writeComputerBot(id: string): void {
@@ -69,7 +73,7 @@ export function readComputerBotLevels(): Record<string, string> {
   try {
     const raw: unknown = JSON.parse(localStorage.getItem(COMPUTER_BOT_LEVEL_KEY) ?? 'null');
     if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
-      for (const [bot, level] of Object.entries(raw)) if (typeof level === 'string') levels[bot] = level;
+      for (const [bot, level] of Object.entries(raw)) if (typeof level === 'string' && bot !== '__proto__') levels[bot] = level;
     }
   } catch {
     // Unavailable or corrupt storage: nothing is remembered.
@@ -82,7 +86,17 @@ export function readComputerBotLevels(): Record<string, string> {
  * table's default. `table` must be a valid table (exactly one default level).
  */
 export function computerBotLevel(botId: string, table: LevelTable): Level {
-  return resolveLevel(table, readComputerBotLevels()[botId])!;
+  const levels = readComputerBotLevels();
+  return resolveLevel(table, Object.hasOwn(levels, botId) ? levels[botId] : undefined)!;
+}
+
+/**
+ * The level id to hand to `useComputerOpponent` for `botId`: the remembered or default level of a bot that has a table in
+ * `setup` and is offered (registered, not withheld); undefined for any other bot, which then plays as before.
+ */
+export function computerLevelId(botId: string, setup: LevelSetup = SHIPPED_LEVELS): string | undefined {
+  const table = levelsFor(botId, setup);
+  return table ? computerBotLevel(botId, table).id : undefined;
 }
 
 /**
@@ -92,7 +106,7 @@ export function computerBotLevel(botId: string, table: LevelTable): Level {
 export function writeComputerBotLevel(botId: string, levelId: string, table: LevelTable): void {
   const levels = readComputerBotLevels();
   if (levelId === defaultLevel(table)?.id) {
-    if (!(botId in levels)) return;
+    if (!Object.hasOwn(levels, botId)) return;
     delete levels[botId];
   } else {
     levels[botId] = levelId;

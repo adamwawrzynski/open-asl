@@ -19,16 +19,40 @@ export interface StubSearchConfig {
   sliceMs?: number;
   /** Scenario ids in which the bot searches (default `['sk-s7']`); in the others it "plays as Heuristic 2". */
   searchScenarios?: string[];
-  id?: string;
-  name?: string;
-  version?: string;
-  /** The clock the busy loop and the slice measurement read (default `performance.now`). */
-  now?: () => number;
+  /**
+   * The clock the busy work and the slice measurement use (default: the real one, `performance.now` and a busy-wait).
+   * A test that must not depend on how loaded the machine is passes a virtual one, where `burn` just advances `now`.
+   */
+  clock?: StubClock;
+  /** What "yield to the event loop" does (default: a macrotask turn). A test passes a gate to hold the search between slices. */
+  yieldTurn?: () => Promise<void>;
 }
+
+export interface StubClock {
+  now(): number;
+  /** Does `ms` of work: a real clock busy-waits, a virtual one advances itself. */
+  burn(ms: number): void;
+}
+
+/** A clock that does not depend on the machine: `burn` advances `now` by exactly the work asked for. */
+export function virtualClock(): StubClock {
+  let t = 0;
+  return { now: () => t, burn: (ms) => void (t += ms) };
+}
+
+const realClock = (): StubClock => ({
+  now: () => performance.now(),
+  burn: (ms) => {
+    const t0 = performance.now();
+    while (performance.now() - t0 < ms) {
+      // busy
+    }
+  },
+});
 
 /** The runtime plus what a test needs to observe about the work it did. */
 export interface StubSearchBot extends BotRuntime {
-  readonly config: Readonly<Required<Omit<StubSearchConfig, 'now'>>>;
+  readonly config: Readonly<Required<Pick<StubSearchConfig, 'sims' | 'workMs' | 'stepMs' | 'sliceMs' | 'searchScenarios'>>>;
   /** Every uninterrupted stretch of work (ms), across all decisions, in order. */
   readonly slices: number[];
   /** Busy steps done so far, across all decisions. */
@@ -62,15 +86,14 @@ export function makeStubSearchBot(config: StubSearchConfig): StubSearchBot {
     stepMs: config.stepMs ?? 1,
     sliceMs: config.sliceMs ?? 30,
     searchScenarios: [...(config.searchScenarios ?? STUB_SEARCH_SCENARIOS)],
-    id: config.id ?? STUB_BOT_ID,
-    name: config.name ?? 'Stub search bot',
-    version: config.version ?? '1',
   };
-  const now = config.now ?? (() => performance.now());
+  const clock = config.clock ?? realClock();
+  const { now } = clock;
+  const yieldTurn = config.yieldTurn ?? nextTurn;
   const bot: StubSearchBot = {
-    id: full.id,
-    name: full.name,
-    version: full.version,
+    id: STUB_BOT_ID,
+    name: 'Stub search bot',
+    version: '1',
     config: full,
     slices: [],
     stepsDone: 0,
@@ -84,15 +107,12 @@ export function makeStubSearchBot(config: StubSearchConfig): StubSearchBot {
         let drawn = 0;
         let sliceStart = now();
         for (let i = 0; i < steps; i++) {
-          const t0 = now();
-          while (now() - t0 < full.stepMs) {
-            // busy
-          }
+          clock.burn(full.stepMs);
           bot.stepsDone++;
           drawn += rand();
           if (i < steps - 1 && now() - sliceStart >= full.sliceMs) {
             bot.slices.push(now() - sliceStart);
-            await nextTurn();
+            await yieldTurn();
             if (signal.aborted) throw abortError();
             sliceStart = now();
           }

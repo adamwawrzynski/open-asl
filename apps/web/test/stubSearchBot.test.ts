@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { scenarioById, newGame } from '@asl/content';
 import { rngFor } from '@asl/bots';
-import { STUB_DEFAULT_SIMS, makeStubSearchBot, stubSearchesIn } from './helpers/stubSearchBot';
+import { STUB_DEFAULT_SIMS, makeStubSearchBot, stubSearchesIn, virtualClock } from './helpers/stubSearchBot';
 
 const sc = scenarioById('sk-s7')!;
 
@@ -27,19 +27,16 @@ describe('the stub search bot [stub]', () => {
   });
 
   it('does its busy work in 1 ms steps and yields about every sliceMs', async () => {
-    const bot = makeStubSearchBot({ sims: 8, workMs: 120, sliceMs: 30 });
+    const bot = makeStubSearchBot({ sims: 8, workMs: 120, sliceMs: 30, clock: virtualClock() });
     await choose(bot);
     expect(bot.stepsDone).toBe(120);
-    expect(bot.slices.length).toBeGreaterThanOrEqual(4);
-    expect(bot.slices.reduce((a, b) => a + b, 0)).toBeGreaterThanOrEqual(120);
-    expect(Math.max(...bot.slices)).toBeLessThan(100);
+    expect(bot.slices).toEqual([30, 30, 30, 30]);
   });
 
   it('never yields with sliceMs Infinity: one slice holds all the work', async () => {
-    const bot = makeStubSearchBot({ sims: 8, workMs: 60, sliceMs: Infinity });
+    const bot = makeStubSearchBot({ sims: 8, workMs: 60, sliceMs: Infinity, clock: virtualClock() });
     await choose(bot);
-    expect(bot.slices).toHaveLength(1);
-    expect(bot.slices[0]).toBeGreaterThanOrEqual(60);
+    expect(bot.slices).toEqual([60]);
   });
 
   it('picks the same action with and without yielding', async () => {
@@ -50,10 +47,10 @@ describe('the stub search bot [stub]', () => {
 
   it('stops at the next yield when aborted, and not at all when already aborted', async () => {
     const controller = new AbortController();
-    const bot = makeStubSearchBot({ sims: 8, workMs: 400, sliceMs: 30 });
-    setTimeout(() => controller.abort(), 40);
+    // The abort comes while the search waits at its first yield: it does one slice of work (30 steps) and no more.
+    const bot = makeStubSearchBot({ sims: 8, workMs: 400, sliceMs: 30, clock: virtualClock(), yieldTurn: async () => controller.abort() });
     await expect(choose(bot, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
-    expect(bot.stepsDone).toBeLessThan(100);
+    expect(bot.stepsDone).toBe(30);
     const done = makeStubSearchBot({ sims: 8, workMs: 400 });
     controller.abort();
     await expect(choose(done, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });

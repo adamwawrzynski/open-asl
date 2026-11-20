@@ -44,9 +44,10 @@ describe('the level table [APP-001]', () => {
     expect(defaultLevel(levels)!.id).toBe('normal');
   });
 
-  it('sorts an out-of-order table by sims', () => {
-    const shuffled: LevelSetup = { ...setup, tables: { [STUB_BOT_ID]: [table[2]!, table[0]!, table[1]!] } };
-    expect(levelsFor(STUB_BOT_ID, shuffled)!.map((l) => l.sims)).toEqual([8, 32, 128]);
+  it('returns the table as it is: validateLevelTable demands increasing sims, so nothing is sorted behind its back', () => {
+    expect(levelsFor(STUB_BOT_ID, setup)).toBe(table);
+    const shuffled: readonly Level[] = [table[2]!, table[0]!, table[1]!];
+    expect(validateLevelTable(shuffled, deps).join()).toMatch(/strictly increasing/);
   });
 
   it('gives no selector to a tabled bot that is not in the registry', () => {
@@ -172,6 +173,16 @@ describe('the list of withheld bots [APP-006]', () => {
   it('a withheld bot has no levels (the picker leaves it out; no selector)', () => {
     expect(levelsFor(STUB_BOT_ID, withheld)).toBeNull();
     expect(buildLevelBot(STUB_BOT_ID, 'easy', withheld)).toBeNull();
+  });
+
+  it('rejects a hand-written entry with a blank reason instead of quietly offering the bot', () => {
+    for (const reason of ['', '   ']) {
+      const blank: LevelSetup = { ...setup, withheld: [{ id: STUB_BOT_ID, reason }] };
+      expect(() => withheldFor(STUB_BOT_ID, blank)).toThrow(/reason/);
+      expect(() => levelsFor(STUB_BOT_ID, blank)).toThrow(/reason/);
+    }
+    // An entry for another bot is not looked at.
+    expect(withheldFor('random', { withheld: [{ id: STUB_BOT_ID, reason: '' }] })).toBeUndefined();
   });
 
   it('refuses an entry without a reason', () => {
