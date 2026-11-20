@@ -203,6 +203,12 @@ describe('withheld bots and dormancy [APP-006]', () => {
     expect(strength()).toBeNull();
     expect(hasNote()).toBe(false);
     expect(builtIn()).toEqual(BOT_CHOICES.map((b) => b.id));
+    // A fixed baseline, not only the picker compared with itself: the built-in bots as they are today, no greyed option,
+    // and the picker's parts in their old order (bot select, then the two "add" rows).
+    expect(builtIn()).toEqual(['random', 'pass', 'heuristic', 'heuristic2', 'heuristic2-t0', 'heuristic2-v20']);
+    expect([...botSelect().options].some((o) => o.disabled)).toBe(false);
+    expect(botSelect().querySelectorAll('optgroup')).toHaveLength(1);
+    expect([...host.querySelector('.model-picker')!.children].map((c) => `${c.tagName}.${c.className}`)).toEqual(['SELECT.', 'DIV.model-picker-add', 'DIV.model-picker-add']);
     await render({ initial: 'random', scenarioId: SEARCH, side: sideOf(SEARCH), provide: setup });
     expect(host.innerHTML).toBe(before);
     await render({ initial: 'random', scenarioId: SEARCH, side: sideOf(SEARCH), provide: { ...setup, withheld: [{ id: STUB_BOT_ID, reason: 'too slow' }] } });

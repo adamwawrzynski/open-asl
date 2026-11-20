@@ -176,7 +176,7 @@ function HotseatMatch({ matchId, match, scenario, actions, onReload }: { matchId
  * A game against the computer: recorded like a hotseat game, but the player commands only their
  * side, there is no undo (decisions stand, as online), and the computer answers its own decisions.
  */
-function ComputerMatch({ matchId, match, scenario, actions, onReload }: { matchId: string; onReload(): void } & Loaded) {
+export function ComputerMatch({ matchId, match, scenario, actions, onReload }: { matchId: string; onReload(): void } & Loaded) {
   const navigate = useNavigate();
   const levelSetup = useLevelSetup();
   // The bot is the player's choice in this browser (`asl.computerBot`), else the app's default; it overrides the bot the
