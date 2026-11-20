@@ -7,7 +7,8 @@ export * from './heuristic';
 export { makeHeuristic2Bot, heuristic2Bot } from './heuristic2';
 export { DEFAULT_PARAMS2, mergeParams2 } from './heuristic2/params';
 export type { Heuristic2Params } from './heuristic2/params';
-// export { H2_EXCLUDED, isExcluded } from './heuristic2/excluded'; // filled in Task 10
+export { H2_EXCLUDED, isExcluded } from './heuristic2/excluded';
+export type { ExcludedPair } from './heuristic2/excluded';
 export * from './registry';
 export * from './decide';
 export * from './remote';
