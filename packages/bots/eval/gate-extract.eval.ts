@@ -6,14 +6,14 @@
  *
  * Env (defaults in brackets):
  *   GATE_DIR   directory with the `games-*.jsonl.gz` records   [/Users/adam.wawrzynski/Prywatne/open-asl-ai-engine/runs/leaderboard-h2-all]
- *   GATE_OUT   rows JSON (array of { scenario, game, attackerWon, turn: 2 | 4, value })   [/Users/adam.wawrzynski/Prywatne/open-asl-ai-engine/runs/search-gate/rows.json]
+ *   GATE_OUT   rows JSON ({ rows: [{ scenario, game, seed, attackerWon, turn: 2 | 4, value }], excluded: { noWinner, finished } })   [/Users/adam.wawrzynski/Prywatne/open-asl-ai-engine/runs/search-gate/rows.json]
  *   MAX_PER_SCENARIO   games kept per scenario, in `key` order; 0 = all   [60]
  *   LIMIT      replay only the first N selected games (timing sample)   [0 = all]
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { it } from 'vitest';
-import { extractRows, readRecords, selectRecords } from './gate-extract';
+import { excludedOf, extractRows, readRecords, selectRecords } from './gate-extract';
 import type { GateRow } from './gate-extract';
 
 const env = (name: string, def: string): string => process.env[name] || def;
@@ -37,15 +37,24 @@ it('extracts the validity gate rows from the recorded games', () => {
   const rows: GateRow[] = [];
   const skipped: Record<string, number> = {};
   let replayed = 0;
+  let finished = 0;
   for (const rec of todo) {
     const out = extractRows(rec);
     if (out.skipped !== null) skipped[out.skipped] = (skipped[out.skipped] ?? 0) + 1;
     else replayed++;
+    finished += out.finished;
     rows.push(...out.rows);
   }
+  const excluded = excludedOf(dropped, finished);
 
   mkdirSync(dirname(OUT), { recursive: true });
-  writeFileSync(OUT, JSON.stringify(rows));
+  writeFileSync(OUT, JSON.stringify({ rows, excluded }));
+  const seedsPerScenario: Record<string, number> = {};
+  for (const [scenario, seeds] of Object.entries(
+    todo.reduce<Record<string, Set<string>>>((acc, r) => ((acc[r.scenarioId] ??= new Set()).add(r.seed), acc), {}),
+  )) {
+    seedsPerScenario[scenario] = seeds.size;
+  }
   const byTurn = { 2: 0, 4: 0 };
   for (const r of rows) byTurn[r.turn]++;
   const perScenario: Record<string, number> = {};
@@ -62,6 +71,8 @@ it('extracts the validity gate rows from the recorded games', () => {
         rows: rows.length,
         rowsByTurn: byTurn,
         gamesPerScenario: perScenario,
+        seedsPerScenario,
+        excluded,
         wallSeconds: Number(((performance.now() - started) / 1000).toFixed(1)),
       },
       null,

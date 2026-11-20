@@ -46,6 +46,8 @@ export interface GateRow {
   scenario: string;
   /** The record's `key`: unique per (scenario, seed, mirror, bot pairing). */
   game: string;
+  /** The record's seed: the cluster (scenario, seed) is the bootstrap unit of the gate, games sharing a seed are correlated. */
+  seed: string;
   attackerWon: boolean;
   turn: GateTurn;
   value: number;
@@ -59,7 +61,7 @@ export interface Selection {
 
 const DROP_SCENARIO = 'not a search scenario';
 const DROP_BOTS = 'not a decided bot';
-const DROP_UNDECIDED = 'capped or undecided';
+export const DROP_UNDECIDED = 'capped or undecided';
 const DROP_CAP = 'over the per-scenario cap';
 
 /**
@@ -74,8 +76,9 @@ export function selectRecords(records: Iterable<GateRecord>, perScenario = 0): S
   const eligible: GateRecord[] = [];
   for (const r of records) {
     if (!isSearchScenario(r.scenarioId)) drop(DROP_SCENARIO);
-    else if (r.capped || !r.result || r.result.winner === null || r.result.winner === undefined) drop(DROP_UNDECIDED);
+    // bots before the result, so DROP_UNDECIDED counts exactly the games without a winner played by decided bots
     else if (!Object.values(r.bots).every((b) => DECIDED_BOTS.has(b.id))) drop(DROP_BOTS);
+    else if (r.capped || !r.result || r.result.winner === null || r.result.winner === undefined) drop(DROP_UNDECIDED);
     else eligible.push(r);
   }
   eligible.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
@@ -91,6 +94,24 @@ export function selectRecords(records: Iterable<GateRecord>, perScenario = 0): S
     selected.push(r);
   }
   return { selected, dropped };
+}
+
+/** What the extractor left out of the AUC, the `excluded` block of the rows file (EVL-003). */
+export interface Excluded {
+  /** Games without a winner (draws, capped, undecided) of decided bots on search scenarios. */
+  noWinner: number;
+  /** Observation points (end of Player Turn 2 or 4) at which the game was already finished. */
+  finished: number;
+}
+
+export function excludedOf(dropped: Record<string, number>, finished: number): Excluded {
+  return { noWinner: dropped[DROP_UNDECIDED] ?? 0, finished };
+}
+
+/** At the state that ends Player Turn `endedTurn` (null: none ended): an observation row, a finished position, or nothing. */
+export function boundaryOutcome(endedTurn: number | null, finished: boolean): 'row' | 'finished' | 'none' {
+  if (endedTurn === null || !GATE_TURNS.has(endedTurn)) return 'none';
+  return finished ? 'finished' : 'row';
 }
 
 /**
@@ -118,6 +139,8 @@ export class PlayerTurnTracker {
 
 export interface Extraction {
   rows: GateRow[];
+  /** Observation points at which the game was already finished (no row; counted in the report). */
+  finished: number;
   /** Why the record gave no rows, else null. */
   skipped: string | null;
 }
@@ -127,7 +150,7 @@ export interface Extraction {
  * checkpoint hashes, the result); a record that fails any of that yields no rows and a reason.
  */
 export function extractRows(rec: GateRecord): Extraction {
-  const skip = (skipped: string): Extraction => ({ rows: [], skipped });
+  const skip = (skipped: string): Extraction => ({ rows: [], finished: 0, skipped });
   const winner = rec.result?.winner;
   if (!rec.result || winner === null || winner === undefined) return skip('undecided');
   const base = scenarioById(rec.scenarioId);
@@ -140,13 +163,17 @@ export function extractRows(rec: GateRecord): Extraction {
   const pending = new Map(rec.checkpoints.map((c) => [c.seq, c.hash]));
   const rows: GateRow[] = [];
   const tracker = new PlayerTurnTracker();
+  let finished = 0;
   const observe = (state: GameState): void => {
     tracker.update(state);
     const k = tracker.endedTurn;
-    if (k === null || !GATE_TURNS.has(k) || state.result) return;
+    const outcome = boundaryOutcome(k, !!state.result);
+    if (outcome === 'finished') finished++;
+    if (outcome !== 'row') return;
     rows.push({
       scenario: rec.scenarioId,
       game: rec.key,
+      seed: rec.seed,
       attackerWon: winner === attacker,
       turn: k as GateTurn,
       value: evaluate(redactState(engine, state, attacker), attacker, engine),
@@ -170,7 +197,7 @@ export function extractRows(rec: GateRecord): Extraction {
   }
   if (pending.size > 0) return skip('checkpoint mismatch');
   if (state.result?.winner !== winner || state.result.reason !== rec.result.reason) return skip('result differs from the record');
-  return { rows, skipped: null };
+  return { rows, finished, skipped: null };
 }
 
 /** Reads the `games-*.jsonl.gz` files of `dir` (gzip JSONL, one gzip member per record is fine), heavy fields dropped. */

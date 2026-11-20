@@ -13,6 +13,8 @@ import { SEARCH_SCENARIOS } from '../src/search/scenarios';
 import { attackerOf } from './harness';
 import {
   PlayerTurnTracker,
+  boundaryOutcome,
+  excludedOf,
   extractRows,
   readRecords,
   selectRecords,
@@ -134,6 +136,35 @@ describe('[EVL-003] record selection', () => {
   });
 });
 
+describe('[EVL-003] exclusions', () => {
+  it('counts games without a winner among decided-bot games of search scenarios, and the finished positions', () => {
+    const recs = [
+      stub({ key: 'a', capped: true, result: null }),
+      stub({ key: 'b', result: { winner: null, reason: 'draw' } }),
+      stub({ key: 'c', bots: { am: { id: 'random' }, ge: { id: 'heuristic2' } }, result: null }), // not a decided-bot game
+      stub({ key: 'd', scenarioId: 'sk-s17', result: null }), // not a search scenario
+      stub({ key: 'ok' }),
+    ];
+    const { selected, dropped } = selectRecords(recs);
+    expect(selected.map((r) => r.key)).toEqual(['ok']);
+    expect(excludedOf(dropped, 5)).toEqual({ noWinner: 2, finished: 5 });
+    expect(excludedOf({}, 0)).toEqual({ noWinner: 0, finished: 0 });
+  });
+});
+
+describe('[EVL-003] observed positions', () => {
+  it('observes the end of Player Turn 2 and 4 only, and counts those already finished instead of emitting them', () => {
+    expect(boundaryOutcome(2, false)).toBe('row');
+    expect(boundaryOutcome(4, false)).toBe('row');
+    expect(boundaryOutcome(2, true)).toBe('finished');
+    expect(boundaryOutcome(4, true)).toBe('finished');
+    for (const k of [null, 1, 3, 5, 6]) {
+      expect(boundaryOutcome(k, false)).toBe('none');
+      expect(boundaryOutcome(k, true)).toBe('none');
+    }
+  });
+});
+
 describe('[EVL-003] the attacker of a scenario', () => {
   it('is sk-s7 am, lma-6 br, demo-armor am', () => {
     expect(attackerOf(scenarioById('sk-s7')!)).toBe('am');
@@ -238,6 +269,7 @@ describe('[EVL-003] extractRows end to end on one recorded game', () => {
       expect(row.value).toBe(evaluate(redactState(engine, state, attacker), attacker, engine));
       expect(row.scenario).toBe('sk-s7');
       expect(row.game).toBe(rec.key);
+      expect(row.seed).toBe('gate-e2e');
       expect(row.attackerWon).toBe(rec.result!.winner === attacker);
     }
     // the view is the attacker's: a non-terminal state, so the value is a real evaluation in [-1, 1]
@@ -251,6 +283,7 @@ describe('[EVL-003] extractRows end to end on one recorded game', () => {
     const out = extractRows(short.rec);
     expect(out.skipped).toBeNull();
     expect(out.rows.map((r) => r.turn)).toEqual([2]);
+    expect(out.finished).toBe(0);
   });
 
   it('skips a replay that is undecided where the record says decided (the record was cut)', () => {
