@@ -6,12 +6,17 @@
 import type { BotSession } from '../types';
 
 export interface SearchStats {
-  /** Decisions asked of the session (every `choose`). */
+  /** Decisions asked of the session: every `choose`, an aborted one and its retry included. */
   decisions: number;
-  /** Decisions that ran a search: `greedy2` evaluated at least two candidates, `mcts2` ran its rollouts. */
+  /**
+   * Decisions that ran a search: `greedy2` evaluated at least two candidates, `mcts2` ran its rollouts. A search that failed
+   * (swallowed error) counts, one that was aborted does not (its `choose` rejects and the retry searches again).
+   */
   searches: number;
-  /** Rollouts completed (0 for `greedy2`). */
+  /** Rollouts completed (0 for `greedy2`), counted when their search ends: a search that was aborted leaves no trace here. */
   rollouts: number;
+  /** Rollouts (a subset of `rollouts`) that stopped before their Player Turn boundary without the game being over (`RolloutTruncation`): their value is degraded. 0 for `greedy2`. */
+  truncatedRollouts: number;
   /** Milliseconds of wall-clock time spent in search. Never an input of a decision. */
   wallMs: number;
   /** How often each preset was chosen by a search (empty for `greedy2`). */
@@ -32,7 +37,7 @@ export interface SearchSession extends BotSession {
 }
 
 export function newSearchStats(): SearchStats {
-  return { decisions: 0, searches: 0, rollouts: 0, wallMs: 0, presetCounts: {}, fallbacks: 0, swallowedErrors: 0, unequalDecisions: 0, lastError: null };
+  return { decisions: 0, searches: 0, rollouts: 0, truncatedRollouts: 0, wallMs: 0, presetCounts: {}, fallbacks: 0, swallowedErrors: 0, unequalDecisions: 0, lastError: null };
 }
 
 /** A copy of `stats` that shares nothing with it. */

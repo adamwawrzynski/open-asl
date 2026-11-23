@@ -13,10 +13,18 @@ import type { SearchSession } from '../src/search/stats';
 import { advanceUntil, playMatch } from './harness';
 import type { MatchRecord } from './harness';
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  recordServed = false;
+  served.length = 0;
+});
 
-/** `pAllInTurns` of the Heuristic 2 policy that answered each request, in order (every policy built by anyone is wrapped). */
+/**
+ * `pAllInTurns` of the Heuristic 2 policy that answered each request, in order. Every policy built by anyone is wrapped, but
+ * it only records while `recording` is on (the one test that needs it); `afterEach` turns it off and empties the list.
+ */
 const served: number[] = [];
+let recordServed = false;
 vi.mock('../src/heuristic2/policy', async (importOriginal) => {
   const original = await importOriginal<typeof import('../src/heuristic2/policy')>();
   return {
@@ -25,7 +33,7 @@ vi.mock('../src/heuristic2/policy', async (importOriginal) => {
       const policy = original.createHeuristic2Policy(...args);
       const tag = args[1].pAllInTurns;
       return (req: Parameters<typeof policy>[0]) => {
-        served.push(tag);
+        if (recordServed) served.push(tag);
         return policy(req);
       };
     },
@@ -150,6 +158,42 @@ describe('mcts2 degenerate cases (SRC-005)', () => {
   }, 60_000);
 });
 
+describe('mcts2 with a single preset (SRC-005)', () => {
+  it.each([
+    ['allin', ['allin'] as Mcts2Config['presets'], {}, ALLIN],
+    ['an override vector', [{ wKill: 2.5, wFire: 1.2 }] as Mcts2Config['presets'], {}, { wKill: 2.5, wFire: 1.2 }],
+    ['an override vector on top of base', [{ ...ALLIN, wKill: 2.5 }] as Mcts2Config['presets'], { wPathCover: 0.5, wKill: 1.1 }, { ...ALLIN, wPathCover: 0.5, wKill: 2.5 }],
+  ])('[SRC-005] with only %s and sims >= 1 every decision equals H2 played with base + that preset, without a search, both seats', async (_name, presets, base, played) => {
+    for (const seat of [attacker, defender]) {
+      const rolloutCalls = vi.fn(cheap);
+      const { bot, sessions } = recording(makeMcts2Bot({ sims: 4, presets, base }, { rollout: rolloutCalls }));
+      const search = await play(bot, seat, 'm2-single');
+      const plain = await play(makeHeuristic2Bot(played), seat, 'm2-single');
+      expect(search.actions.length).toBeGreaterThan(50);
+      expect(search.actions).toEqual(plain.actions);
+      expect(rolloutCalls).not.toHaveBeenCalled();
+      expect(sessions[0]!.stats()).toMatchObject({ searches: 0, rollouts: 0, presetCounts: {}, fallbacks: 0, swallowedErrors: 0 });
+    }
+    // The preset is not a no-op: it plays differently from plain H2 with the same base.
+    const unplayed = await play(makeHeuristic2Bot(base), attacker, 'm2-single');
+    const withPreset = await play(makeMcts2Bot({ sims: 4, presets, base }), attacker, 'm2-single');
+    expect(withPreset.actions).not.toEqual(unplayed.actions);
+  }, 120_000);
+
+  it('[SRC-005] with sims 0 a single non-default preset is not played: plain H2 with base', async () => {
+    const search = await play(makeMcts2Bot({ sims: 0, presets: ['allin'] }), attacker, 'm2-single0');
+    const plain = await play(makeHeuristic2Bot(), attacker, 'm2-single0');
+    expect(search.actions).toEqual(plain.actions);
+  }, 60_000);
+
+  it('[SRC-001] outside the search scenarios a single non-default preset is not played either: plain H2 with base', async () => {
+    const lma2 = scenarioById('lma-2')!;
+    const search = await play(makeMcts2Bot({ sims: 4, presets: ['allin'] }), lma2.firstSide, 'm2-single-fb', { scenarioId: 'lma-2', stepCap: 200 });
+    const plain = await play(makeHeuristic2Bot(), lma2.firstSide, 'm2-single-fb', { scenarioId: 'lma-2', stepCap: 200 });
+    expect(search.actions).toEqual(plain.actions);
+  }, 60_000);
+});
+
 describe('mcts2 search per own Player Turn (SRC-005, SRC-002)', () => {
   it.each([attacker, defender])('[SRC-005] searches once at the first decision of each own Player Turn, %s, `sims` rollouts each', async (seat) => {
     const rollouts: RolloutSpec[] = [];
@@ -251,7 +295,7 @@ describe('mcts2 search per own Player Turn (SRC-005, SRC-002)', () => {
     };
     const [first, second, third] = [await position(attacker, 2), await position(attacker, 3), await position(attacker, 4)];
     const s = await makeMcts2Bot({ sims: 2 }, { rollout: script }).start(first.init);
-    served.length = 0;
+    recordServed = true;
     await s.choose(req(first));
     await s.choose(req(first)); // the same Player Turn: no new search, the same policy
     expect(served).toEqual([ALLIN.pAllInTurns, ALLIN.pAllInTurns]);
@@ -327,6 +371,26 @@ describe('mcts2 with real rollouts', () => {
     const s = await makeMcts2Bot({ sims: 2 }, { rollout: spy }).start(p.init);
     await s.choose(req(p));
     expect(seats).toEqual(new Set([defender]));
+  });
+});
+
+describe('mcts2 truncated rollouts (SRC-007)', () => {
+  it('[SRC-007] a rollout that stops early (action cap) is counted as truncated, and a normal one is not', async () => {
+    const p = await position(attacker, 3);
+    const capped = (await makeMcts2Bot({ sims: 2 }, { maxRolloutActions: 3 }).start(p.init)) as SearchSession;
+    await capped.choose(req(p));
+    expect(capped.stats()).toMatchObject({ searches: 1, rollouts: 2, truncatedRollouts: 2 });
+    const normal = (await makeMcts2Bot({ sims: 2 }).start(p.init)) as SearchSession;
+    await normal.choose(req(p));
+    expect(normal.stats()).toMatchObject({ searches: 1, rollouts: 2, truncatedRollouts: 0 });
+  }, 120_000);
+
+  it('[SRC-007] the truncation count is of completed searches only and starts at 0', async () => {
+    const p = await position(attacker, 3);
+    const s = (await makeMcts2Bot({ sims: 2 }, { rollout: cheap }).start(p.init)) as SearchSession;
+    expect(s.stats().truncatedRollouts).toBe(0);
+    await s.choose(req(p));
+    expect(s.stats().truncatedRollouts).toBe(0); // an injected rollout never truncates
   });
 });
 
@@ -437,7 +501,7 @@ describe('mcts2 description and statistics (SRC-007)', () => {
     const now = (): number => (t += 10);
     const p = await position(attacker, 2);
     const s = (await makeMcts2Bot({ sims: 2 }, { rollout: cheap, now, sliceMs: Infinity }).start(p.init)) as SearchSession;
-    expect(s.stats()).toEqual({ decisions: 0, searches: 0, rollouts: 0, wallMs: 0, presetCounts: {}, fallbacks: 0, swallowedErrors: 0, unequalDecisions: 0, lastError: null });
+    expect(s.stats()).toEqual({ decisions: 0, searches: 0, rollouts: 0, wallMs: 0, presetCounts: {}, fallbacks: 0, swallowedErrors: 0, unequalDecisions: 0, lastError: null, truncatedRollouts: 0 });
     await s.choose(req(p));
     expect(s.stats()).toMatchObject({ decisions: 1, searches: 1, rollouts: 2, wallMs: 10 });
     expect(s.stats().presetCounts).toEqual({ allin: 1 });
@@ -577,8 +641,8 @@ describe('mcts2 application interface (SRC-009)', () => {
     const pending = s.choose(req(p, controller.signal));
     setTimeout(() => controller.abort(), 0);
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
-    expect(s.stats()).toMatchObject({ swallowedErrors: 0, searches: 0, lastError: null });
-    expect(s.stats().rollouts).toBeLessThan(4);
+    // An aborted search leaves no trace in the search counters; only the decision asked is counted.
+    expect(s.stats()).toMatchObject({ decisions: 1, searches: 0, rollouts: 0, truncatedRollouts: 0, swallowedErrors: 0, lastError: null, presetCounts: {} });
   }, 120_000);
 
   it('[SRC-009] an aborted search is retried by the next choose, and the retry equals an undisturbed search', async () => {
@@ -591,7 +655,8 @@ describe('mcts2 application interface (SRC-009)', () => {
     const retried = await s.choose(req(p));
     const fresh = await (await makeMcts2Bot({ sims: 2 }, { sliceMs: Infinity }).start(p.init)).choose(req(p));
     expect(retried).toEqual(fresh);
-    expect(s.stats()).toMatchObject({ searches: 1 });
+    // `decisions` counts the aborted choose and its retry; the rollouts are those of the search that completed.
+    expect(s.stats()).toMatchObject({ decisions: 2, searches: 1, rollouts: 2 });
   }, 120_000);
 
   it('[SRC-009] with yielding disabled a signal that is already aborted does not stop the search (the arena)', async () => {

@@ -12,7 +12,8 @@
  *
  * The preset in force. The bot holds one Heuristic 2 policy per distinct preset (and one for `base`, which is also the
  * policy of a preset without overrides, so with only `default` or with `sims` 0 one policy plays the whole game and the
- * decisions are exactly plain Heuristic 2's). A search switches the policy in force to the chosen preset's, and it stays in force
+ * decisions are exactly plain Heuristic 2's). With exactly one preset (and `sims` >= 1) that preset's policy plays the whole
+ * game, without a search: Heuristic 2 with `base` + its overrides. A search switches the policy in force to the chosen preset's, and it stays in force
  * until the next search: that is the rest of the own Player Turn and the defensive decisions of the following opponent turn,
  * as in the rollouts, where the segment's preset plays all of the seat's decisions. Before the first search (and after a
  * swallowed error, for that Player Turn) the policy of `base` plays. A policy keeps its own memory (plan, loop caps) and
@@ -20,9 +21,11 @@
  * to whichever policy plays, so it draws what plain Heuristic 2 draws.
  *
  * Search effort and dice. Exactly `sims` rollouts per search (SRC-002); with `sims` 0 or a single preset there is nothing to
- * choose between and no search is made. The rollout seed derives from the match seed, the seat, the search index (the number
- * of searches made so far in the game) and the rollout index the UCB gives, so presets compared at one index share their dice
- * (SRC-003). Nothing in a decision reads the clock or the statistics.
+ * choose between and no search is made. The rollout seed derives from the match seed, the seat, the search index and the
+ * rollout index the UCB gives, so presets compared at one index share their dice (SRC-003). The search index is the number
+ * of searches made so far in the game, a per-session counter: a session rebuilt to resume a game mid-way restarts it, so an
+ * application that resumes a game gets other seeds than the original game had. Nothing in a decision reads the clock or the
+ * statistics.
  *
  * Cooperative search (SRC-009). One `Slicer` per search is shared by its rollouts; it yields to the event loop every
  * `runtime.sliceMs` (default 30) of work and rejects with an `AbortError` at a yield when `req.signal` is aborted. `choose`
@@ -39,7 +42,7 @@ import type { Heuristic2Params } from '../heuristic2/params';
 import { createHeuristic2Policy } from '../heuristic2/policy';
 import { isSearchScenario } from './scenarios';
 import { createSlicer, playerTurnOf, rollout as simulate } from './sim';
-import type { RolloutSpec, RunOptions } from './sim';
+import type { RolloutSpec, RunOptions, SimStats } from './sim';
 import { copySearchStats, newSearchStats } from './stats';
 import type { SearchSession } from './stats';
 import { ucbSearch, validateUcbConfig } from './ucb';
@@ -84,6 +87,8 @@ export interface Mcts2Runtime {
   sliceMs?: number;
   /** The clock of the slicer and of `wallMs` (ms); default `performance.now`. It decides nothing but when to yield. */
   now?: () => number;
+  /** Cap on the engine actions of one rollout (`maxActions` of `sim.ts`, default 5000); tests lower it to force truncated rollouts. */
+  maxRolloutActions?: number;
   /** The rollout; default `rollout` of `sim.ts`. Injectable for tests. */
   rollout?: (spec: RolloutSpec, run: RunOptions) => Promise<number>;
 }
@@ -96,6 +101,12 @@ export interface Mcts2Bot extends BotRuntime {
 interface ResolvedPreset {
   name: string;
   overrides: Partial<Heuristic2Params>;
+}
+
+/** What one search ran: the rollouts it completed, and the simulator's counters (for the truncated ones). */
+interface Ran {
+  done: number;
+  sim: SimStats;
 }
 
 const bad = (message: string): RangeError => new RangeError(`mcts2: ${message}`);
@@ -196,12 +207,14 @@ export function makeMcts2Bot(config: Partial<Mcts2Config> = {}, runtime: Mcts2Ru
         }
         return p;
       };
-      let active = basePolicy;
+      // With one preset there is nothing to choose between: that preset plays the whole game, without a search (SRC-005).
+      // With `sims` 0 nothing is searched and nothing is played but `base`.
+      let active = cfg.sims > 0 && presets.length === 1 ? policyOf(0) : basePolicy;
       let searchedTurn: string | null = null;
       let searchIndex = 0;
 
-      /** One search from `req.view`: the index of the chosen preset. */
-      async function search(req: BotChoose): Promise<number> {
+      /** One search from `req.view`: the index of the chosen preset; `ran` is filled with the rollouts it completed. */
+      async function search(req: BotChoose, ran: Ran): Promise<number> {
         const slicer = createSlicer({ sliceMs, now, signal: req.signal });
         const result = await ucbSearch(
           { presetCount: presets.length, sims: cfg.sims, depthTurns: cfg.depthTurns, exploration: cfg.exploration },
@@ -215,9 +228,10 @@ export function makeMcts2Bot(config: Partial<Mcts2Config> = {}, runtime: Mcts2Ru
               opponentTurns: cfg.opponentTurns,
               searchIndex,
               rolloutIndex,
+              ...(runtime.maxRolloutActions !== undefined ? { maxActions: runtime.maxRolloutActions } : {}),
             };
-            const value = await rolloutOf(spec, { slicer });
-            stats.rollouts++;
+            const value = await rolloutOf(spec, { slicer, stats: ran.sim });
+            ran.done++;
             return value;
           },
         );
@@ -234,8 +248,9 @@ export function makeMcts2Bot(config: Partial<Mcts2Config> = {}, runtime: Mcts2Ru
           const turn = playerTurnOf(req.view);
           if (searchable && req.view.attacker === seat && turn !== searchedTurn) {
             const t0 = now();
+            const ran: Ran = { done: 0, sim: { rollouts: 0, actions: 0, wallMs: 0, truncated: 0 } };
             try {
-              const choice = await search(req);
+              const choice = await search(req, ran);
               stats.presetCounts[presets[choice]!.name] = (stats.presetCounts[presets[choice]!.name] ?? 0) + 1;
               active = policyOf(choice);
             } catch (error) {
@@ -246,6 +261,9 @@ export function makeMcts2Bot(config: Partial<Mcts2Config> = {}, runtime: Mcts2Ru
             } finally {
               stats.wallMs += now() - t0;
             }
+            // Only a search that ended (chose, or failed and was swallowed) is counted: an abort threw above and left no trace.
+            stats.rollouts += ran.done;
+            stats.truncatedRollouts += ran.sim.truncated;
             stats.searches++;
             searchIndex++;
             searchedTurn = turn;
