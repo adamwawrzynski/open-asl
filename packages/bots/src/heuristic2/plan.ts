@@ -125,8 +125,9 @@ function enemyHexes(env: QueryEnv, side: SideId, p: Heuristic2Params, enemies?: 
  *  - `control`: every hex of every target not held by `side`; for `controlHexes` only the `required − current +
  *    pSpareTargets` of them nearest to the own stacks (ties by hex id);
  *  - `exit`: the exit hexes; `clear`: the holder hexes; `presence`: the area; `guns`: the gun hexes;
- *  - `losFp`: hexes within 6 of the area, outside it, with a clear LOS to an area hex; with `fixLosFp` 1 the 6 is `range`, the
- *    normal range of the stack asked for (default: the longest normal range of the side's unbroken stacks);
+ *  - `losFp`: hexes within 6 of the area, outside it, with a clear LOS to an area hex; with `fixLosFp` 1 and a `range` given, the 6
+ *    is `range`, the normal range of the stack asked for (without a `range` it stays 6: the defender reads the attacker's
+ *    goal hexes through this function and is not changed by the flag; the planner passes its own range, see `losFpRangeOf`);
  *  - `vpTally`: its controlled-hex targets not held by `side` (all of them once every one is held);
  *  - `together`: the hexes of the one building nearest to the own stacks (after the most groups already there);
  *  - `afv`, `killCvp`, `fallback`: the hexes of the visible enemy units.
@@ -154,7 +155,7 @@ export function goalHexesFor(env: QueryEnv, side: SideId, leaf: Goal, p: Heurist
     case 'guns':
       return allHexes(leaf.targets);
     case 'losFp':
-      return losFpHexes(env, allHexes(leaf.targets), p.fixLosFp === 1 ? (range ?? longestRange(env, side, p)) : LOS_FP_RANGE);
+      return losFpHexes(env, allHexes(leaf.targets), p.fixLosFp === 1 && range !== undefined ? range : LOS_FP_RANGE);
     case 'vpTally': {
       const unheld = allHexes(leaf.targets.filter((t) => t.owner !== side));
       return unheld.length > 0 ? unheld : allHexes(leaf.targets);
@@ -221,14 +222,16 @@ function longestRange(env: QueryEnv, side: SideId, p: Heuristic2Params): number 
 }
 
 /**
- * The normal range that selects the `losFp` goal hexes of one stack, or undefined when the goal hexes do not depend on the stack
- * (`fixLosFp` 0, another verb, no stack): then the leaf has one set of goal hexes for everybody.
+ * The normal range that selects the `losFp` goal hexes of the plan of `side` under `fixLosFp` 1: that of the stack `s`, or without a
+ * stack (the union of the leaf's goal hexes) the longest normal range of the side's unbroken stacks. Undefined when the goal
+ * hexes do not depend on it (`fixLosFp` 0, another verb): then the leaf has one set of goal hexes for everybody.
  */
-export function losFpRangeOf(env: QueryEnv, leaf: Goal, s: StackInfo | undefined, p: Heuristic2Params): number | undefined {
-  return p.fixLosFp === 1 && leaf.verb === 'losFp' && s !== undefined ? stackRange(env, s, p) : undefined;
+export function losFpRangeOf(env: QueryEnv, side: SideId, leaf: Goal, s: StackInfo | undefined, p: Heuristic2Params): number | undefined {
+  if (p.fixLosFp !== 1 || leaf.verb !== 'losFp') return undefined;
+  return s !== undefined ? stackRange(env, s, p) : longestRange(env, side, p);
 }
 
-/** `staticGoalHexes` key of a leaf's goal hexes in the plan `planKey`; one per normal range for a `losFp` leaf with a range. */
+/** `staticGoalHexes` key of a leaf's goal hexes in the plan `planKey`; one per normal range for a `losFp` leaf under `fixLosFp` 1 (the union has the key of the longest range). */
 export function goalHexKey(planKey: string, leaf: Goal, range: number | undefined): string {
   return range === undefined ? `${planKey}|${leaf.id}` : `${planKey}|${leaf.id}|r${range}`;
 }
@@ -237,7 +240,9 @@ export function goalHexKey(planKey: string, leaf: Goal, range: number | undefine
  * `fixLosFp` 1: stacks (bodies) a `losFp` leaf needs, i.e. the stacks that bring the missing firepower (required − counted) to
  * bear: the missing amount over the mean firepower of the unbroken stacks that have any, rounded up (never fewer than the stacks
  * whose firepower, strongest first, covers it), at most all those stacks and at least `pMinDemand`; 0 when nothing is missing or
- * the requirement is hidden. A stack's firepower is its units' printed FP plus its SW's (`StackInfo.fp`).
+ * the requirement is hidden. A stack's firepower is the bot's estimate, its units' printed FP plus its SW's (`StackInfo.fp`): the
+ * rules count one best attack per unit (a squad its own FP and one SW, or two SW), so the covering-count guarantee holds for
+ * this estimate, not for the rules' FP.
  */
 export function losFpDemand(stacks: readonly StackInfo[], leaf: Goal, p: Heuristic2Params): number {
   const missing = leaf.required === null ? 0 : leaf.required - leaf.current;
@@ -319,7 +324,7 @@ export function buildTurnPlan(ctx: H2Context): TurnPlan {
   // The goal hexes of a leaf (of a `losFp` leaf under `fixLosFp` those of one stack's normal range, when a stack is given).
   const hexMemo = new Map<string, HexId[]>();
   const hexesOf = (leaf: Goal, s?: StackInfo): HexId[] => {
-    const range = losFpRangeOf(env, leaf, s, p);
+    const range = losFpRangeOf(env, side, leaf, s, p);
     const k = goalHexKey(key, leaf, range);
     let hs = hexMemo.get(k) ?? ctx.mem.staticGoalHexes.get(k);
     if (!hs) {
@@ -477,7 +482,7 @@ function refreshPaths(ctx: H2Context, plan: TurnPlan): TurnPlan {
   // Goal hexes once per leaf in this refresh; those of a static verb (map geometry only) once per plan.
   const hexMemo = new Map<string, HexId[]>();
   const hexesOf = (leaf: Goal, s?: StackInfo): HexId[] => {
-    const range = losFpRangeOf(env, leaf, s, p);
+    const range = losFpRangeOf(env, side, leaf, s, p);
     const k = goalHexKey(plan.key, leaf, range);
     let hs = hexMemo.get(k) ?? ctx.mem.staticGoalHexes.get(k);
     if (!hs) {

@@ -13,10 +13,13 @@ import { newMemory } from '../src/heuristic2/context';
 import type { H2Context } from '../src/heuristic2/context';
 import { DEFAULT_PARAMS2 } from '../src/heuristic2/params';
 import type { Heuristic2Params } from '../src/heuristic2/params';
+import { defendAssignments } from '../src/heuristic2/defend';
 import { buildTurnPlan, goalHexesFor, losFpDemand, stackRange } from '../src/heuristic2/plan';
 import type { TurnPlan } from '../src/heuristic2/plan';
 import { ownStacks } from '../src/heuristic2/roles';
 import type { StackInfo } from '../src/heuristic2/roles';
+import { buildThreatMap, enemyStacks } from '../src/heuristic2/threat';
+import { turnBudget } from '../src/heuristic2/turns';
 import { buildGoalTree } from '../src/heuristic2/vc';
 import type { Goal } from '../src/heuristic2/vc';
 import { advanceUntil } from './harness';
@@ -151,17 +154,47 @@ describe('[FIX-002] demand follows the missing firepower', () => {
     expect(losFpDemand(stacks, leaf(0, 12), params(1))).toBe(3);
   });
 
-  it('[FIX-002] the real position: more MANEUVER stacks with the flag 1 than with 0, as many as the demand asks (pManeuverSurplus applied)', () => {
+  it('[FIX-002] the real position: 3 stacks demanded (12 missing, 10 stacks of 10, 8, 8 and seven of 3 FP: mean 4.5), 5 MANEUVER with pManeuverSurplus 1.5, against 2 with the flag 0', () => {
     const off = buildTurnPlan(ctxOf(params(0)));
     const on = buildTurnPlan(ctxOf(params(1)));
     expect(off.active.chosen).toEqual(['1']);
     expect(on.active.chosen).toEqual(['1']);
     const stacks = ownStacks(pos.env, SIDE).filter((s) => !s.broken);
-    const demand = losFpDemand(stacks, losFpLeaf(), params(1));
-    expect(demand).toBeGreaterThan(DEFAULT_PARAMS2.pMinDemand);
-    expect(maneuvers(off).length).toBe(Math.ceil(DEFAULT_PARAMS2.pMinDemand * DEFAULT_PARAMS2.pManeuverSurplus));
-    expect(maneuvers(on).length).toBe(Math.ceil(demand * DEFAULT_PARAMS2.pManeuverSurplus));
-    expect(maneuvers(on).length).toBeGreaterThan(maneuvers(off).length);
+    expect(stacks.map((s) => s.fp).sort((a, b) => b - a)).toEqual([10, 8, 8, 3, 3, 3, 3, 3, 3, 3]);
+    expect(losFpDemand(stacks, losFpLeaf(), params(1))).toBe(3);
+    expect(maneuvers(off).length).toBe(2);
+    expect(maneuvers(on).length).toBe(5);
+  });
+});
+
+describe('[FIX-002] the defender is not changed by the flag', () => {
+  it('[FIX-002] the defender posture goal hexes against the attacker losFp leaf (sk-s31, Turn 1 defender view) are the same 84 hexes under fixLosFp 0 and 1', async () => {
+    const sc = scenarioById('sk-s31')!;
+    const def = sc.sides.map((s) => s.side).find((s) => s !== SIDE)!;
+    // The defender's view at the first Rally / Prep Fire Phase of Turn 1. The attacker's goal tree is cut to its losFp root, the leaf
+    // whose goal hexes the defender reads for its `hold` posture (the unit-cost choice of the active leaf would take the building).
+    const { engine, state } = await advanceUntil({ scenario: sc, seed: 'd0', until: (s) => s.turn === 1 && (s.phase === 'RPh' || s.phase === 'PFPh') });
+    const view = redactState(engine, state, def);
+    const env = engine.env(view);
+    const tree = buildGoalTree(env, SIDE);
+    const opponent = { ...tree, roots: tree.roots.filter((g) => g.verb === 'losFp') };
+    expect(opponent.roots.length).toBe(1);
+    const run = (p: Heuristic2Params) => {
+      const enemies = enemyStacks(env, def, p);
+      return defendAssignments(env, def, ownStacks(env, def), opponent, buildThreatMap(env, def, p, enemies), turnBudget(env, def, p), p);
+    };
+    const off = run(params(0));
+    const on = run(params(1));
+    expect(off.posture).toBe('hold');
+    expect(off.goalHexes.length).toBe(84);
+    expect(on.goalHexes).toEqual(off.goalHexes);
+    expect(on.posture).toBe(off.posture);
+    expect(on.assignments.map((a) => [a.stack.key, a.role, a.goalHex])).toEqual(off.assignments.map((a) => [a.stack.key, a.role, a.goalHex]));
+  }, 60000);
+
+  it('[FIX-002] goalHexesFor without a range (the defender reading the attacker goals) is the range-6 set under both flags', () => {
+    const leaf = losFpLeaf();
+    expect(goalHexesFor(pos.env, SIDE, leaf, params(1))).toEqual(goalHexesFor(pos.env, SIDE, leaf, params(0)));
   });
 });
 

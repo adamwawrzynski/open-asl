@@ -121,7 +121,9 @@ export function goalsOf(ctx: H2Context, plan: TurnPlan, a: Assignment | undefine
   if (a && a.role === 'maneuver' && a.goalId !== null) {
     const leaf = plan.active.leaves.find((l) => l.id === a.goalId);
     if (leaf) {
-      const range = losFpRangeOf(ctx.env, leaf, a.stack, ctx.p);
+      // `fixLosFp`: the goal hexes of the stack's own normal range; an empty set (no hex in range) leaves the stack without goals here, and
+      // the callers (the move step and the Advance of an entering stack) then fall back to the union `plan.goalHexes`.
+      const range = losFpRangeOf(ctx.env, ctx.side, leaf, a.stack, ctx.p);
       const hs = ctx.mem.staticGoalHexes.get(goalHexKey(plan.key, leaf, range)) ?? goalHexesFor(ctx.env, ctx.side, leaf, ctx.p, range);
       return sortedUnique(leaf.verb === 'control' || leaf.verb === 'vpTally' ? usefulControlHexes(ctx, leaf, hs, scene) : hs);
     }
