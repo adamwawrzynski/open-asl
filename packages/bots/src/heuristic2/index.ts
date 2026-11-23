@@ -97,3 +97,45 @@ export const heuristic2TunedWipBot: BotRuntime = makeHeuristic2Bot(
   {},
   { id: 'heuristic2-t0', name: 'Heuristic 2.2 (tuned, work in progress)', version: '2.2-wip' },
 );
+
+/**
+ * The three defender-only genes of the two best candidates of the Stage B campaign (defender tuning, population 6 x 5
+ * generations, training objective 0.684375 each, base 0.654 with noise SD 0.017). UNVALIDATED: selected on the training
+ * seeds, so the winner's curse applies. They change play only for a side with a defender posture; every other parameter
+ * keeps its default (the attacker genes of `heuristic2-t0` are NOT included). NOT the accepted `heuristic2-t2`: that id
+ * is reserved for the vector that passes the pre-registered Stage B validation.
+ */
+export const H2_DEFENDER_WIP_A_OVERRIDES: Partial<Heuristic2Params> = {
+  pCounterattackRatio: 1.2001558579,
+  wPreserve: 1.63640692687,
+  pDefFireEndBelow: 0.119950956863,
+};
+
+export const H2_DEFENDER_WIP_B_OVERRIDES: Partial<Heuristic2Params> = {
+  pCounterattackRatio: 1.63114852579,
+  wPreserve: 2.23439020889,
+  pDefFireEndBelow: 0.129873454075,
+};
+
+export const heuristic2DefenderWipABot: BotRuntime = makeHeuristic2Bot(
+  H2_DEFENDER_WIP_A_OVERRIDES,
+  {},
+  { id: 'heuristic2-d1', name: 'Heuristic 2.3 A (defender-tuned, work in progress)', version: '2.3-wip-a' },
+);
+
+export const heuristic2DefenderWipBBot: BotRuntime = makeHeuristic2Bot(
+  H2_DEFENDER_WIP_B_OVERRIDES,
+  {},
+  { id: 'heuristic2-d2', name: 'Heuristic 2.3 B (defender-tuned, work in progress)', version: '2.3-wip-b' },
+);
+
+/**
+ * The defaults with all six play-defect fixes on (`fixVehicleInTarget`, `fixLosFp`, `fixOwnMeleeFire`,
+ * `fixSmallArmsVsVehicles`, `fixCcAttack`, `fixClearPosture` at 1): the FULL candidate that the FIX-008 validation
+ * accepted. Nothing else differs from `heuristic2`, whose flags stay at 0.
+ */
+export const heuristic2PlayFixesBot: BotRuntime = makeHeuristic2Bot(
+  { fixVehicleInTarget: 1, fixLosFp: 1, fixOwnMeleeFire: 1, fixSmallArmsVsVehicles: 1, fixCcAttack: 1, fixClearPosture: 1 },
+  {},
+  { id: 'heuristic2-f1', name: 'Heuristic 2.4 (play fixes)', version: '2.4' },
+);

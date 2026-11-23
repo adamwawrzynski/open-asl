@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { BOT_CHOICES, REMOTE_PREFIX, checkEndpointUrl, registeredBots, remoteBot, type BotRuntime } from '@asl/bots';
 import { scenarioById } from '@asl/content';
+import { botLabel } from '../ai/bots';
 import { adoptRemoteBot, connectManifest, rememberEndpoint, restoreRemoteBots } from '../ai/remoteBots';
 
 const NOTICE_KEY = 'asl.remoteBotNoticeSeen';
@@ -109,7 +110,7 @@ export function ModelPicker({ value, onChange, side, scenarioId }: { value: stri
         <optgroup label="Built in">
           {BOT_CHOICES.map((b) => (
             <option key={b.id} value={b.id}>
-              {b.name}
+              {botLabel(b)}
             </option>
           ))}
         </optgroup>

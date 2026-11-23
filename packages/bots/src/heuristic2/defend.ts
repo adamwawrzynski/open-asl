@@ -6,7 +6,10 @@
  *    counterattacked when the local force ratio allows it;
  *  - `exit` (the attacker must exit): stacks block the attacker's cheapest routes to the exit, never on the exit itself;
  *  - `clear` (the attacker must kill or clear): every stack holds in place and the plan's veto penalty is raised by
- *    `wPreserve` (a lower stop threshold).
+ *    `wPreserve` (a lower stop threshold). With `fixClearPosture` 1 and EVERY active leaf of verb `clear` (`noGoodOrderEnemyIn`,
+ *    `clearAreas`: the defender wins by keeping a unit in the area) the posture is `hold` on the condition's area hexes instead
+ *    (`areaPosture`): stacks outside walk to the nearest free area hex not exposed beyond the stop threshold, stacks inside stay,
+ *    and the `wPreserve` penalty stays. `afv`, `killCvp`, and a mix of them with `clear`, keep the `clear` posture.
  * Only the redacted view is read; ties are broken by stack key and hex id, never by the RNG.
  */
 import type { HexId, QueryEnv, SideId } from '@asl/engine';
@@ -17,6 +20,7 @@ import { goalHexesFor, hexDistance, stackRange } from './plan';
 import type { Assignment, StackInfo } from './roles';
 import { buildThreatMap, enemyStacks } from './threat';
 import type { ThreatMap } from './threat';
+import { stopThreshold } from './turns';
 import type { TurnBudget } from './turns';
 import type { Goal, GoalTree, GoalVerb } from './vc';
 import { selectActive } from './vc';
@@ -190,7 +194,11 @@ export function defendAssignments(
   const map = statics(env).map;
   const attackerGoals = (): HexId[] => (opp === '' ? [] : sortedUnique(leaves.flatMap((l) => goalHexesFor(env, opp, l, p))));
 
-  if (posture === 'clear') {
+  // `fixClearPosture`: every active leaf of the attacker is a `clear` one: the defender holds the condition's area (see the module comment).
+  const areaHexes = posture === 'clear' && p.fixClearPosture === 1 && leaves.length > 0 && leaves.every((l) => l.verb === 'clear') ? sortedUnique(leaves.flatMap((l) => l.area ?? [])).filter((h) => !!map.hex(h)) : [];
+  const areaPosture = areaHexes.length > 0;
+
+  if (posture === 'clear' && !areaPosture) {
     return { posture, assignments: stacks.map(inPlace), goalHexes: attackerGoals(), extraPenalty: p.wPreserve };
   }
 
@@ -243,8 +251,8 @@ export function defendAssignments(
     return { posture, assignments, goalHexes, extraPenalty: 0 };
   }
 
-  // hold
-  const goals = attackerGoals();
+  // hold (with `areaPosture`: the `clear` posture of an area condition, whose goal hexes are the area)
+  const goals = areaPosture ? areaHexes : attackerGoals();
   const goalSet = new Set(goals);
   const owners = controlledHexes(env);
   const lost = sortedUnique(leaves.filter((l) => CONTROL_VERBS.has(l.verb)).flatMap((l) => l.targets.flatMap((t) => t.hexes))).filter(
@@ -300,7 +308,8 @@ export function defendAssignments(
   const rest: StackInfo[] = [];
   for (const s of stacks) {
     if (result.has(s.key)) continue;
-    if (sees(s)) result.set(s.key, { stack: s, role: 'support', goalId: null, goalHex: null, path: null });
+    // An area condition is decided in the area: a stack outside walks in rather than supporting from outside.
+    if (!areaPosture && sees(s)) result.set(s.key, { stack: s, role: 'support', goalId: null, goalHex: null, path: null });
     else rest.push(s);
   }
   const ownAt = new Set(stacks.filter((s) => !s.offboard).map((s) => s.hex));
@@ -308,19 +317,27 @@ export function defendAssignments(
   const pairs: { s: StackInfo; g: HexId; d: number }[] = [];
   for (const s of rest) for (const g of free) pairs.push({ s, g, d: hexDistance(env, s.hex, g) });
   pairs.sort((a, b) => a.d - b.d || byStr(a.s.key, b.s.key) || byStr(a.g, b.g));
+  // `areaPosture`: the stack's path reaches the hex and entering it does not draw more fire than the move rule (b) of `move.ts`
+  // (`tooExposed`) allows: threat(goal) - threat(here) <= `stopThreshold` of the path's slack, at the penalty of the posture.
+  const areaHexOk = (s: StackInfo, g: HexId): boolean => {
+    const path = pathOf(s, g);
+    if (!path.reachable) return false;
+    return threat.at(g) - threat.at(s.hex) <= stopThreshold(budget, budget.ownMphLeft - path.turnsNeeded, p.wPreserve, p);
+  };
   const taken = new Set<HexId>();
   for (const { s, g, d } of pairs) {
     if (result.has(s.key) || taken.has(g) || !Number.isFinite(d)) continue;
+    if (areaPosture && !areaHexOk(s, g)) continue;
     result.set(s.key, holdAt(s, g));
     taken.add(g);
   }
   for (const s of rest) if (!result.has(s.key)) result.set(s.key, s.offboard ? holdAt(s, nearestOf(env, s.hex, goals) ?? null) : inPlace(s));
 
   return {
-    posture,
+    posture: areaPosture ? 'hold' : posture,
     assignments: stacks.map((s) => result.get(s.key)!),
     goalHexes: sortedUnique([...goals, ...retaken]),
-    extraPenalty: 0,
+    extraPenalty: areaPosture ? p.wPreserve : 0,
   };
 }
 
