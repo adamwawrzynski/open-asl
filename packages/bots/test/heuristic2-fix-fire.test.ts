@@ -1,17 +1,22 @@
 /**
- * [FIX-003] `fixOwnMeleeFire`: the fire score of Heuristic 2 on real positions of lma-10 (British, H2 against `pass`): a DFPh
- * decision in which fire is legal at the Melee hex zJ8, where three own units stand with two enemy units (seed d0), and one in
- * which a Sherman's Main Armament may fire into it as well (seed d1).
+ * [FIX-003] `fixOwnMeleeFire` and [FIX-004] `fixSmallArmsVsVehicles`: the fire score of Heuristic 2 on real positions.
+ *  - lma-10 (British, seed d0): a DFPh decision in which fire is legal at the Melee hex zJ8, where three own units stand with
+ *    two enemy units (and, in seed d1, a Sherman's Main Armament may fire into it as well).
+ *  - lma-4 (Americans, seed d0): the German SdKfz 234 (PSW 234, one armoured vehicle, Buttoned Up) alone in hex uF3, fired on by
+ *    two rifle squads in the AFPh, by the Cromwell's machine guns and by ordnance in the PFPh.
  */
 import { describe, expect, it } from 'vitest';
 import { newGame, scenarioById } from '@asl/content';
+import { statics } from '@asl/rules';
+import { attackFp, iftColumn, withoutSecrets } from '@asl/rules';
+import { attackFor } from '../src/heuristic/fireScore';
 import type { FireDeclaration, OrdnanceShot } from '@asl/rules';
 import type { Action, Engine, GameState, PieceId, QueryEnv, SideId } from '@asl/engine';
 import { makeHeuristic2Bot, passBot } from '../src';
 import type { BotRuntime } from '../src';
 import { newMemory } from '../src/heuristic2/context';
 import type { H2Context } from '../src/heuristic2/context';
-import { chooseFire, outcomeVector, scoreFire2 } from '../src/heuristic2/fire';
+import { chooseFire, iftOutcome, outcomeVector, scoreFire2 } from '../src/heuristic2/fire';
 import { DEFAULT_PARAMS2 } from '../src/heuristic2/params';
 import type { Heuristic2Params } from '../src/heuristic2/params';
 import type { TurnPlan } from '../src/heuristic2/plan';
@@ -75,6 +80,7 @@ const piecesAt = (view: GameState, hex: string): PieceId[] => Object.values(view
 const OFF = { fixOwnMeleeFire: 0, fixSmallArmsVsVehicles: 0 };
 const MELEE = { fixOwnMeleeFire: 1, fixSmallArmsVsVehicles: 0 };
 const ARMOUR = { fixOwnMeleeFire: 0, fixSmallArmsVsVehicles: 1 };
+const BOTH = { fixOwnMeleeFire: 1, fixSmallArmsVsVehicles: 1 };
 
 // ---------------------------------------------------------------------------------------------------------------- FIX-003
 
@@ -177,6 +183,148 @@ describe('[FIX-003] fire into a Melee hex that holds own units', () => {
     for (const a of pos.legal) {
       if (!isFire(a) && !a.type.endsWith('.ordnance')) continue;
       expect(score(pos, ARMOUR, a)).toBe(score(pos, OFF, a));
+    }
+  }, 120_000);
+});
+
+// ---------------------------------------------------------------------------------------------------------------- FIX-004
+
+const VEHICLE_HEX = 'uF3';
+
+const vehicleOf = (pos: Pos, view: GameState = pos.view): PieceId => piecesAt(view, VEHICLE_HEX).find((id) => view.pieces[id]!.side !== pos.side)!;
+/**
+ * lma-4 d0, AFPh: the first decision in which rifle squads (an infantry `fire`) at the hex that holds only the PSW 234 have a
+ * sighted firer, so that flag 0 gives the fire a positive outcome (the earlier ones have no clear line of sight).
+ */
+const rifleAtVehicle = () =>
+  capture('lma-4', 'd0', (ev, env) =>
+    ev.legal.some((a) => {
+      if (!isFire(a) || declOf(a).target !== VEHICLE_HEX || declOf(a).units.length < 3) return false;
+      const o = outcomeVector(env, ev.side, a.type as 'fire' | 'defFire', declOf(a), DEFAULT_PARAMS2);
+      return o.brk + o.pin + o.elim > 0;
+    }),
+  );
+const isRifle = (a: Action) => isFire(a) && declOf(a).target === VEHICLE_HEX && declOf(a).units.length >= 3;
+/** lma-4 d0, PFPh: the Cromwell's ordnance at the same hex (its machine guns have no sighted line to it there). */
+const gunsAtVehicle = () => capture('lma-4', 'd0', (ev) => ev.view.phase === 'PFPh' && ev.legal.some((a) => a.type.endsWith('.ordnance') && shotOf(a).target === VEHICLE_HEX));
+const isMg = (a: Action) => isFire(a) && declOf(a).target === VEHICLE_HEX && declOf(a).units.length === 0 && declOf(a).sw.length > 0;
+/** lma-4 d0: the first decision in which vehicle machine guns have a sighted line to the PSW 234, so that flag 0 gives their fire a positive outcome. */
+const mgAtVehicle = () =>
+  capture('lma-4', 'd0', (ev, env) =>
+    ev.legal.some((a) => {
+      if (!isMg(a)) return false;
+      const o = outcomeVector(env, ev.side, a.type as 'fire' | 'defFire', declOf(a), DEFAULT_PARAMS2);
+      return o.brk + o.pin + o.elim > 0;
+    }),
+  );
+
+const withTag = (view: GameState, id: PieceId, tag: string, v: boolean): GameState => ({ ...view, pieces: { ...view.pieces, [id]: { ...view.pieces[id]!, tags: { ...view.pieces[id]!.tags, [tag]: v } } } });
+
+describe('[FIX-004] small arms against vehicles', () => {
+  it('[FIX-004] the position: a lone Buttoned Up armoured vehicle in the hex, rifle squads firing', async () => {
+    const pos = await rifleAtVehicle();
+    const there = piecesAt(pos.view, VEHICLE_HEX).map((id) => pos.view.pieces[id]!);
+    expect(there).toHaveLength(1);
+    expect(there[0]!.tags['ce']).toBeUndefined();
+  }, 120_000);
+
+  it('[FIX-004] rifle fire at an armoured vehicle: flag 1 scores 0 and gives no outcome, flag 0 scores like a fire at a morale-7 unit', async () => {
+    const pos = await rifleAtVehicle();
+    const fires = pos.legal.filter((a) => isRifle(a));
+    for (const a of fires) {
+      expect(score(pos, OFF, a), 'flag 0: a fire at a morale-7 unit').toBeGreaterThan(0);
+      expect(score(pos, ARMOUR, a)).toBe(0);
+      const o = outcomeVector(pos.engine.env(pos.view), pos.side, a.type as 'fire' | 'defFire', declOf(a), { ...DEFAULT_PARAMS2, ...ARMOUR });
+      expect(o).toEqual({ elim: 0, brk: 0, pin: 0 });
+    }
+  }, 120_000);
+
+  it('[FIX-004] flag 0 reads the vehicle as a unit of morale pStandInMorale (the old score), flag 1 reads no outcome whatever pStandInMorale is', async () => {
+    const pos = await rifleAtVehicle();
+    const a = pos.legal.find((x) => isRifle(x))!;
+    const o0 = outcomeVector(pos.engine.env(pos.view), pos.side, a.type as 'fire' | 'defFire', declOf(a), { ...DEFAULT_PARAMS2, ...OFF });
+    expect(o0.brk + o0.pin + o0.elim).toBeGreaterThan(0);
+    // A vehicle has no morale: flag 0 reads `pStandInMorale`, so changing it changes the old score (and only the old one).
+    const o5 = outcomeVector(pos.engine.env(pos.view), pos.side, a.type as 'fire' | 'defFire', declOf(a), { ...DEFAULT_PARAMS2, ...OFF, pStandInMorale: 5 });
+    expect(o5.brk).toBeGreaterThan(o0.brk);
+    const flag1 = { ...DEFAULT_PARAMS2, ...ARMOUR };
+    expect(outcomeVector(pos.engine.env(pos.view), pos.side, a.type as 'fire' | 'defFire', declOf(a), { ...flag1, pStandInMorale: 5 })).toEqual({ elim: 0, brk: 0, pin: 0 });
+  }, 120_000);
+
+  it('[FIX-004] a Crew Exposed vehicle can be hurt by small arms: it keeps its old score under both flag values', async () => {
+    const pos = await rifleAtVehicle();
+    const ce = withTag(pos.view, vehicleOf(pos), 'ce', true);
+    const a = pos.legal.find((x) => isRifle(x))!;
+    expect(score(pos, ARMOUR, a, ce)).toBe(score(pos, OFF, a, ce));
+    expect(score(pos, ARMOUR, a, ce)).toBeGreaterThan(0);
+  }, 120_000);
+
+  it('[FIX-004] a flamethrower predesignating the vehicle is a To Kill attack: it keeps its old score', async () => {
+    const pos = await rifleAtVehicle();
+    const a = pos.legal.find((x) => isRifle(x))!;
+    const decl: FireDeclaration = { ...declOf(a), vsVehicle: vehicleOf(pos) };
+    const env = pos.engine.env(pos.view);
+    const t = a.type as 'fire' | 'defFire';
+    expect(outcomeVector(env, pos.side, t, decl, { ...DEFAULT_PARAMS2, ...ARMOUR })).toEqual(outcomeVector(env, pos.side, t, decl, { ...DEFAULT_PARAMS2, ...OFF }));
+  }, 120_000);
+
+  it('[FIX-004] a hex that holds the vehicle and an enemy squad: only the vehicle drops out, the squad scores as it would alone', async () => {
+    const pos = await rifleAtVehicle();
+    const veh = vehicleOf(pos);
+    const a = pos.legal.find((x) => isRifle(x))!;
+    // No German infantry is in sight in this position: one of the idle American squads changes sides and joins the vehicle.
+    const counters = statics(pos.engine.env(pos.view)).counters;
+    const idle = Object.values(pos.view.pieces).find((p) => p.side === pos.side && p.loc.kind === 'hex' && counters[p.defId]?.kind === 'squad' && !declOf(a).units.includes(p.id) && p.loc.hex !== VEHICLE_HEX)!;
+    expect(idle).toBeDefined();
+    const enemySquad = { ...idle, side: 'ge', loc: { kind: 'hex' as const, hex: VEHICLE_HEX } };
+    const mixed: GameState = { ...pos.view, pieces: { ...pos.view.pieces, [idle.id]: enemySquad } };
+    const squadOnly = without(mixed, [veh]);
+    const t = a.type as 'fire' | 'defFire';
+    const o = (view: GameState, over: object) => outcomeVector(pos.engine.env(view), pos.side, t, declOf(a), { ...DEFAULT_PARAMS2, ...over });
+    // Flag 1: the outcome is the squad's alone, worked out here from the attack by hand (column, DRM, the squad's morale).
+    const env = pos.engine.env(mixed);
+    const at = attackFor(env, pos.side, t, declOf(a));
+    const drm = withoutSecrets(env.explain('fire.drm', { attack: at }, 0)).value + env.query('fire.unitDrm', { attack: at, unit: idle.id }, 0);
+    const morale = (counters[idle.defId] as { morale: number }).morale;
+    expect(o(mixed, ARMOUR)).toEqual(iftOutcome(env, iftColumn(env, attackFp(env, at)), drm, morale));
+    expect(o(mixed, ARMOUR).brk).toBeGreaterThan(0);
+    // Flag 0: the vehicle is averaged in as a morale-7 unit.
+    expect(o(mixed, OFF)).not.toEqual(o(mixed, ARMOUR));
+  }, 120_000);
+
+  it('[FIX-004] vehicle machine guns are small arms too: flag 1 scores their fire at the Buttoned Up vehicle 0, flag 0 does not', async () => {
+    const pos = await mgAtVehicle();
+    const mgs = pos.legal.filter(isMg);
+    expect(mgs.length).toBeGreaterThan(0);
+    const env = pos.engine.env(pos.view);
+    let sighted = 0;
+    for (const a of mgs) {
+      const t = a.type as 'fire' | 'defFire';
+      const old = outcomeVector(env, pos.side, t, declOf(a), { ...DEFAULT_PARAMS2, ...OFF });
+      expect(outcomeVector(env, pos.side, t, declOf(a), { ...DEFAULT_PARAMS2, ...ARMOUR })).toEqual({ elim: 0, brk: 0, pin: 0 });
+      if (old.brk + old.pin + old.elim === 0) continue;
+      sighted++;
+      expect(score(pos, ARMOUR, a), 'flag 1 drops what flag 0 reads as a fire at a morale-7 unit').toBeLessThan(score(pos, OFF, a));
+    }
+    expect(sighted).toBeGreaterThan(0);
+  }, 120_000);
+
+  it('[FIX-004] ordnance at the same hex scores identically under both flag values', async () => {
+    const pos = await gunsAtVehicle();
+    const shots = pos.legal.filter((a) => a.type.endsWith('.ordnance') && shotOf(a).target === VEHICLE_HEX);
+    expect(shots.length).toBeGreaterThan(0);
+    for (const a of shots) {
+      expect(score(pos, OFF, a)).toBeGreaterThan(0);
+      expect(score(pos, ARMOUR, a)).toBe(score(pos, OFF, a));
+      expect(score(pos, BOTH, a)).toBe(score(pos, OFF, a));
+    }
+  }, 120_000);
+
+  it('[FIX-004] only that flag changes the score: the Melee flag leaves every fire at the vehicle as it was', async () => {
+    const pos = await rifleAtVehicle();
+    for (const a of pos.legal) {
+      if (!isFire(a) && !a.type.endsWith('.ordnance')) continue;
+      expect(score(pos, MELEE, a)).toBe(score(pos, OFF, a));
     }
   }, 120_000);
 });

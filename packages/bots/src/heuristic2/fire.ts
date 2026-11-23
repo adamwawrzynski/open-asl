@@ -20,8 +20,12 @@ import {
   iftColumn,
   inMelee,
   isBroken,
+  isCe,
   isPinned,
+  isVehicleDef,
+  isWreck,
   locOf,
+  otExposedParts,
   partLoc,
   personnelAt,
   shotContext,
@@ -141,12 +145,32 @@ interface TargetOutcome {
 }
 
 /**
+ * Whether the IFT attack `attack` made with `decl` cannot affect the vehicle `unit`. The rules resolve every IFT attack on
+ * a vehicle in one place (`sk3/vehicleFire.ts`, `FP.applyResult`, "Infantry fire, MG fire and the Infantry Target Type"): a
+ * Buttoned Up AFV takes no effect whatever the weapon, a Crew Exposed one lets its crew take the result (SK4 3.2.3, 7.7),
+ * and so does a Buttoned Up Open-Topped one fired on from its own hex (SK4 7.13, `otExposedParts`). The To Kill attacks
+ * (ordnance, a Flamethrower predesignating the vehicle, `decl.vsVehicle`, a DC) are other actions or the To Kill table
+ * and are never judged here: a `vsVehicle` declaration keeps its old score. Anything that is not clearly a Buttoned Up
+ * vehicle (a wreck, an unknown counter) keeps its old score too.
+ */
+function cannotAffectVehicle(env: QueryEnv, attack: FireAttackCtx, decl: FireDeclaration, unit: PieceId): boolean {
+  const pc = env.state.pieces[unit];
+  if (!pc || decl.vsVehicle !== undefined || pc.defId === UNKNOWN_DEF_ID) return false;
+  const d = statics(env).counters[pc.defId];
+  if (!d || !isVehicleDef(d) || isWreck(pc)) return false;
+  return !isCe(pc) && otExposedParts(env, attack, unit).length === 0;
+}
+
+/**
  * The outcome per target unit of an infantry fire declaration (`fire` / `defFire`), on the same attack, column and
  * DRM path as R1's `infantryFireSeverity` (sighted firers only, the full `fire.drm` without secrets plus each target's
  * `fire.unitDrm`, the Area Fire column for Area Fire targets). A Location holding only a "?" stand-in is one target at
  * the Area Fire column with `pStandInMorale`; no target at all is no outcome. Throws where the rules cannot work the
- * attack out (`scoreFire2` catches). With `fixOwnMeleeFire` = 1 the own units in a Melee Location, which the rules make targets
- * of every attack on it (`buildAttack`), are marked `own` instead of being averaged in as hit targets.
+ * attack out (`scoreFire2` catches). The gated fixes change the target set, and only when their flag is 1:
+ *  - `fixSmallArmsVsVehicles`: a vehicle the attack cannot affect (`cannotAffectVehicle`) is no target (it would be read as a
+ *    unit of morale `pStandInMorale`); with no target left the attack has no outcome, or the stand-in's where one is there;
+ *  - `fixOwnMeleeFire`: the own units in a Melee Location, which the rules make targets of every attack on it
+ *    (`buildAttack`), are marked `own` instead of being averaged in as hit targets.
  */
 function targetOutcomes(env: QueryEnv, side: SideId, type: 'fire' | 'defFire', decl: FireDeclaration, p: Heuristic2Params): TargetOutcome[] {
   const whole = attackFor(env, side, type, decl);
@@ -163,10 +187,11 @@ function targetOutcomes(env: QueryEnv, side: SideId, type: 'fire' | 'defFire', d
   if (column === null) return [];
   const drm = withoutSecrets(env.explain('fire.drm', { attack }, 0)).value;
   const area = new Set(env.query('fire.areaTargets', { attack }, [] as PieceId[]));
-  const areaColumn = area.size > 0 || attack.targets.length === 0 ? iftColumn(env, attackFp(env, { ...attack, vsConcealed: true })) : null;
+  const targets = p.fixSmallArmsVsVehicles === 1 ? attack.targets.filter((u) => !cannotAffectVehicle(env, attack, decl, u)) : attack.targets;
+  const areaColumn = area.size > 0 || targets.length === 0 ? iftColumn(env, attackFp(env, { ...attack, vsConcealed: true })) : null;
 
-  if (attack.targets.length === 0) return [{ o: iftOutcome(env, areaColumn, drm, p.pStandInMorale), own: false }];
-  return attack.targets.map((u) => {
+  if (targets.length === 0) return hasEnemyStandIn(env, side, decl.target) ? [{ o: iftOutcome(env, areaColumn, drm, p.pStandInMorale), own: false }] : [];
+  return targets.map((u) => {
     const unitDrm = env.query('fire.unitDrm', { attack, unit: u }, 0);
     const own = p.fixOwnMeleeFire === 1 && env.state.pieces[u]?.side === side;
     return { o: iftOutcome(env, area.has(u) ? areaColumn : column, drm + unitDrm, moraleOf(env, env.state.pieces[u], p)), own };
@@ -294,11 +319,12 @@ function pHit(ctx: H2Context, type: string, shot: OrdnanceShot): number {
  * Score of a fire action under the plan, null for a non-fire action:
  *  - `fire` / `defFire`: `wFire × relevance × (wBreak·brk + wPin·pin + wKill·elim)` minus `wFireOpportunity` in the
  *    side's own PFPh when a firer is not SUPPORT or HOLD (0 instead of the outcome when the rules cannot work the attack
- *    out); with `fixOwnMeleeFire` the own units of a Melee Location count as a loss (`targetsValue`);
+ *    out); with `fixOwnMeleeFire` the own units of a Melee Location count as a loss (`targetsValue`), with
+ *    `fixSmallArmsVsVehicles` a vehicle the attack cannot affect is no target (`cannotAffectVehicle`);
  *  - `fire.ordnance` / `defFire.ordnance`: `wFire × relevance × P(hit) × (wKill × pAfvKillGivenHit)` at an enemy
  *    vehicle (a Vehicle Target Type shot, or a hex holding a vehicle and no other unit), else × the outcome of the
  *    weapon's FP at the target hex's TEM on its units (with `fixOwnMeleeFire` the own personnel of a Melee hex count as a loss
- *    there too); 0 when the target hex holds no enemy unit or stand-in.
+ *    there too); 0 when the target hex holds no enemy unit or stand-in. Ordnance is never touched by `fixSmallArmsVsVehicles`.
  */
 export function scoreFire2(ctx: H2Context, plan: TurnPlan, a: Action): number | null {
   const { env, side, p } = ctx;
