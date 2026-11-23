@@ -225,9 +225,9 @@ describe('[SRC-005] depth 2', () => {
   });
 
   it('the final choice at depth 2 is the first preset with the highest mean over all its simulations, not the most visited one', async () => {
-    // Under first preset 0 only the very first rollout is good (0.9, later 0.1); first preset 1 is worth 0.5. After the four
+    // Under first preset 0 only the very first visit of the pair [0,0] is good (0.9, later 0.1); first preset 1 is worth 0.5. After the four
     // initial pairs both have mean 0.5 and the tie goes to preset 0, whose mean then falls to 0.367 with three visits.
-    const { evaluator } = scripted((p, k) => (p[0] === 0 ? (k === 0 ? 0.9 : 0.1) : 0.5));
+    const { evaluator } = scripted((p, k) => (p[0] === 0 ? (p[1] === 0 && k === 0 ? 0.9 : 0.1) : 0.5));
     const r = (await ucbSearch({ presetCount: 2, sims: 5, depthTurns: 2 }, evaluator))!;
     expect(r.visits).toEqual([3, 2]);
     expect(r.means[0]).toBeCloseTo(1.1 / 3, 12);
@@ -235,12 +235,39 @@ describe('[SRC-005] depth 2', () => {
   });
 });
 
-describe('[SRC-003] rollout indices', () => {
-  it('the evaluator gets the running count 0..sims-1, at depth 1 and depth 2, so rollout k can use the same dice for every preset', async () => {
+describe('[SRC-003] rollout indices (common random numbers)', () => {
+  it('the rollout index is per macro-action: the j-th visit of every preset (depth 2: every ordered pair) gets index j', async () => {
     for (const depthTurns of [1, 2] as const) {
       const { evaluator, calls } = scripted((p, k) => noise(p, k));
-      await ucbSearch({ presetCount: 2, sims: 13, depthTurns }, evaluator);
-      expect(calls.map((c) => c.k)).toEqual(Array.from({ length: 13 }, (_, i) => i));
+      await ucbSearch({ presetCount: 3, sims: 40, depthTurns }, evaluator);
+      expect(calls).toHaveLength(40);
+      const seen = new Map<string, number[]>();
+      for (const c of calls) seen.set(c.path.join(','), [...(seen.get(c.path.join(',')) ?? []), c.k]);
+      for (const indices of seen.values()) expect(indices).toEqual(indices.map((_, j) => j));
+      // The first round gives index 0 to every preset (pair) ...
+      const round = 3 ** depthTurns;
+      expect(calls.slice(0, round).map((c) => c.k)).toEqual(Array(round).fill(0));
+      // ... and later visits to different macro-actions share indices, so their rollouts see the same dice.
+      const shared = [...seen.values()].filter((v) => v.length > 1);
+      expect(shared.length).toBeGreaterThan(1);
+      expect(Math.max(...[...seen.values()].map((v) => v.length))).toBeGreaterThan(1);
+    }
+  });
+
+  it('with one visit per preset every preset is evaluated at rollout index 0 (the same dice)', async () => {
+    const { evaluator, calls } = scripted(() => 0.5);
+    await ucbSearch({ presetCount: 4, sims: 4, depthTurns: 1 }, evaluator);
+    expect(calls.map((c) => c.k)).toEqual([0, 0, 0, 0]);
+  });
+});
+
+describe('[SRC-002] values of the evaluator', () => {
+  it('a value that is not a finite number stops the search with a RangeError', async () => {
+    for (const bad of [Number.NaN, Infinity, -Infinity]) {
+      const { evaluator, calls } = scripted((_p, k) => (k === 1 ? bad : 0.5));
+      await expect(ucbSearch({ presetCount: 2, sims: 8, depthTurns: 1 }, evaluator)).rejects.toThrow(RangeError);
+      await expect(ucbSearch({ presetCount: 2, sims: 8, depthTurns: 1 }, scripted(() => bad).evaluator)).rejects.toThrow(/value/);
+      expect(calls.length).toBeLessThan(8);
     }
   });
 });
