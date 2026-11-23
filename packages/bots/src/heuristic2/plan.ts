@@ -44,7 +44,7 @@ export interface TurnPlan {
   posture: Posture | null;
 }
 
-/** Range within which a hex counts as a `losFp` firing position. */
+/** Range within which a hex counts as a `losFp` firing position (`fixLosFp` 0; with 1 it is the stack's own normal range). */
 const LOS_FP_RANGE = 6;
 
 /**
@@ -84,15 +84,15 @@ function vcById(env: QueryEnv, id: string): VictoryCondition | undefined {
   return vc;
 }
 
-/** Map hexes within `LOS_FP_RANGE` of the area, outside it, with a clear LOS to at least one area hex. */
-function losFpHexes(env: QueryEnv, area: HexId[]): HexId[] {
+/** Map hexes within `range` of the area, outside it, with a clear LOS to at least one area hex. */
+function losFpHexes(env: QueryEnv, area: HexId[], range: number): HexId[] {
   const map = statics(env).map;
   const inArea = new Set(area);
   const areaHexes = area.filter((h) => !!map.hex(h));
   const out: HexId[] = [];
   for (const h of map.hexes()) {
     if (inArea.has(h.id)) continue;
-    const near = areaHexes.filter((a) => map.distance(h.id, a) <= LOS_FP_RANGE);
+    const near = areaHexes.filter((a) => map.distance(h.id, a) <= range);
     if (near.some((a) => losClear(env, h.id, a))) out.push(h.id);
   }
   return out.sort();
@@ -125,12 +125,13 @@ function enemyHexes(env: QueryEnv, side: SideId, p: Heuristic2Params, enemies?: 
  *  - `control`: every hex of every target not held by `side`; for `controlHexes` only the `required − current +
  *    pSpareTargets` of them nearest to the own stacks (ties by hex id);
  *  - `exit`: the exit hexes; `clear`: the holder hexes; `presence`: the area; `guns`: the gun hexes;
- *  - `losFp`: hexes within 6 of the area, outside it, with a clear LOS to an area hex;
+ *  - `losFp`: hexes within 6 of the area, outside it, with a clear LOS to an area hex; with `fixLosFp` 1 the 6 is `range`, the
+ *    normal range of the stack asked for (default: the longest normal range of the side's unbroken stacks);
  *  - `vpTally`: its controlled-hex targets not held by `side` (all of them once every one is held);
  *  - `together`: the hexes of the one building nearest to the own stacks (after the most groups already there);
  *  - `afv`, `killCvp`, `fallback`: the hexes of the visible enemy units.
  */
-export function goalHexesFor(env: QueryEnv, side: SideId, leaf: Goal, p: Heuristic2Params): HexId[] {
+export function goalHexesFor(env: QueryEnv, side: SideId, leaf: Goal, p: Heuristic2Params, range?: number): HexId[] {
   const map = statics(env).map;
   const onMap = (hs: Iterable<HexId>): HexId[] => sortedUnique(hs).filter((h) => !!map.hex(h));
   const allHexes = (ts: VictoryTarget[]): HexId[] => onMap(ts.flatMap((t) => t.hexes));
@@ -153,7 +154,7 @@ export function goalHexesFor(env: QueryEnv, side: SideId, leaf: Goal, p: Heurist
     case 'guns':
       return allHexes(leaf.targets);
     case 'losFp':
-      return losFpHexes(env, allHexes(leaf.targets));
+      return losFpHexes(env, allHexes(leaf.targets), p.fixLosFp === 1 ? (range ?? longestRange(env, side, p)) : LOS_FP_RANGE);
     case 'vpTally': {
       const unheld = allHexes(leaf.targets.filter((t) => t.owner !== side));
       return unheld.length > 0 ? unheld : allHexes(leaf.targets);
@@ -212,6 +213,39 @@ export function stackRange(env: QueryEnv, s: StackInfo, p: Heuristic2Params): nu
     if (d && (d.kind === 'squad' || d.kind === 'hs' || d.kind === 'crew' || d.kind === 'sw')) r = Math.max(r, d.range);
   }
   return r;
+}
+
+/** Longest normal range of the unbroken stacks of `side` (the range of the union of the per-stack `losFp` goal hexes). */
+function longestRange(env: QueryEnv, side: SideId, p: Heuristic2Params): number {
+  return Math.max(0, ...ownStacks(env, side).filter((s) => !s.broken).map((s) => stackRange(env, s, p)));
+}
+
+/**
+ * The normal range that selects the `losFp` goal hexes of one stack, or undefined when the goal hexes do not depend on the stack
+ * (`fixLosFp` 0, another verb, no stack): then the leaf has one set of goal hexes for everybody.
+ */
+export function losFpRangeOf(env: QueryEnv, leaf: Goal, s: StackInfo | undefined, p: Heuristic2Params): number | undefined {
+  return p.fixLosFp === 1 && leaf.verb === 'losFp' && s !== undefined ? stackRange(env, s, p) : undefined;
+}
+
+/** `staticGoalHexes` key of a leaf's goal hexes in the plan `planKey`; one per normal range for a `losFp` leaf with a range. */
+export function goalHexKey(planKey: string, leaf: Goal, range: number | undefined): string {
+  return range === undefined ? `${planKey}|${leaf.id}` : `${planKey}|${leaf.id}|r${range}`;
+}
+
+/**
+ * `fixLosFp` 1: stacks (bodies) a `losFp` leaf needs, i.e. the stacks that bring the missing firepower (required − counted) to
+ * bear: the missing amount over the mean firepower of the unbroken stacks that have any, rounded up (never fewer than the stacks
+ * whose firepower, strongest first, covers it), at most all those stacks and at least `pMinDemand`; 0 when nothing is missing or
+ * the requirement is hidden. A stack's firepower is its units' printed FP plus its SW's (`StackInfo.fp`).
+ */
+export function losFpDemand(stacks: readonly StackInfo[], leaf: Goal, p: Heuristic2Params): number {
+  const missing = leaf.required === null ? 0 : leaf.required - leaf.current;
+  if (missing <= 0) return 0;
+  const fps = stacks.filter((s) => !s.broken && s.fp > 0).map((s) => s.fp);
+  if (fps.length === 0) return p.pMinDemand;
+  const mean = fps.reduce((a, b) => a + b, 0) / fps.length;
+  return Math.max(p.pMinDemand, Math.min(fps.length, Math.ceil(missing / mean)));
 }
 
 /** Sorted hexes of the enemy stacks that fire at a hex of a MANEUVER path or hold one of `goalHexes`. */
@@ -282,14 +316,17 @@ export function buildTurnPlan(ctx: H2Context): TurnPlan {
     };
   }
 
+  // The goal hexes of a leaf (of a `losFp` leaf under `fixLosFp` those of one stack's normal range, when a stack is given).
   const hexMemo = new Map<string, HexId[]>();
-  const hexesOf = (leaf: Goal): HexId[] => {
-    let hs = hexMemo.get(leaf.id) ?? ctx.mem.staticGoalHexes.get(`${key}|${leaf.id}`);
+  const hexesOf = (leaf: Goal, s?: StackInfo): HexId[] => {
+    const range = losFpRangeOf(env, leaf, s, p);
+    const k = goalHexKey(key, leaf, range);
+    let hs = hexMemo.get(k) ?? ctx.mem.staticGoalHexes.get(k);
     if (!hs) {
-      hs = goalHexesFor(env, side, leaf, p);
-      if (STATIC_GOAL_VERBS.has(leaf.verb)) ctx.mem.staticGoalHexes.set(`${key}|${leaf.id}`, hs);
+      hs = goalHexesFor(env, side, leaf, p, range);
+      if (STATIC_GOAL_VERBS.has(leaf.verb)) ctx.mem.staticGoalHexes.set(k, hs);
     }
-    hexMemo.set(leaf.id, hs);
+    hexMemo.set(k, hs);
     return hs;
   };
   const pathMemo = new Map<string, PathResult>();
@@ -297,7 +334,7 @@ export function buildTurnPlan(ctx: H2Context): TurnPlan {
     const k = `${s.key}|${leaf.id}`;
     let r = pathMemo.get(k);
     if (!r) {
-      r = findPath(env, side, { units: s.units, from: s.hex, goals: hexesOf(leaf), threat, enemies }, p);
+      r = findPath(env, side, { units: s.units, from: s.hex, goals: hexesOf(leaf, s), threat, enemies }, p);
       pathMemo.set(k, r);
     }
     return r;
@@ -317,7 +354,8 @@ export function buildTurnPlan(ctx: H2Context): TurnPlan {
   };
   const active = selectActive(tree, cost, ctx.mem.prevChosen, p.pSwitchMargin);
 
-  const demands = active.leaves.map((l) => demandFor(env, l));
+  // `fixLosFp`: a `losFp` leaf with goal hexes demands the stacks that bring its missing firepower to bear.
+  const demands = active.leaves.map((l) => (p.fixLosFp === 1 && l.verb === 'losFp' ? (hexesOf(l).length > 0 ? losFpDemand(able, l, p) : 0) : demandFor(env, l)));
   const needy = active.leaves.filter((_, i) => demands[i]! > 0);
   const pool = needy.length > 0 ? needy : active.leaves;
   // Rule: if every active leaf has demand 0 but some leaf has goal hexes, demand = pMinDemand. Such a branch (`afv`,
@@ -367,7 +405,7 @@ export function buildTurnPlan(ctx: H2Context): TurnPlan {
   const free = onMapAble.filter((s) => !held.has(s.hex) && !controlled.has(s.hex)).length + (able.length - onMapAble.length);
   const holdControlled = free >= demand;
   const heldGoalStacks = new Set(onMapAble.filter((s) => held.has(s.hex) || (holdControlled && controlled.has(s.hex))).map((s) => s.key));
-  const goalHexes = sortedUnique(active.leaves.flatMap(hexesOf));
+  const goalHexes = sortedUnique(active.leaves.flatMap((l) => hexesOf(l)));
   const dist = (a: HexId, b: HexId): number => hexDistance(env, a, b);
   const base = { stacks, paths, goalOf, demand, verb, heldGoalStacks, budget, dist };
 
@@ -438,19 +476,21 @@ function refreshPaths(ctx: H2Context, plan: TurnPlan): TurnPlan {
   const leaves = new Map(plan.active.leaves.map((l) => [l.id, l]));
   // Goal hexes once per leaf in this refresh; those of a static verb (map geometry only) once per plan.
   const hexMemo = new Map<string, HexId[]>();
-  const hexesOf = (leaf: Goal): HexId[] => {
-    let hs = hexMemo.get(leaf.id) ?? ctx.mem.staticGoalHexes.get(`${plan.key}|${leaf.id}`);
+  const hexesOf = (leaf: Goal, s?: StackInfo): HexId[] => {
+    const range = losFpRangeOf(env, leaf, s, p);
+    const k = goalHexKey(plan.key, leaf, range);
+    let hs = hexMemo.get(k) ?? ctx.mem.staticGoalHexes.get(k);
     if (!hs) {
-      hs = goalHexesFor(env, side, leaf, p);
-      if (STATIC_GOAL_VERBS.has(leaf.verb)) ctx.mem.staticGoalHexes.set(`${plan.key}|${leaf.id}`, hs);
+      hs = goalHexesFor(env, side, leaf, p, range);
+      if (STATIC_GOAL_VERBS.has(leaf.verb)) ctx.mem.staticGoalHexes.set(k, hs);
     }
-    hexMemo.set(leaf.id, hs);
+    hexMemo.set(k, hs);
     return hs;
   };
   const assignments = plan.assignments.map((a): Assignment => {
     if (a.role !== 'maneuver' || !unmoved(ctx, a.stack)) return a;
     const leaf = a.goalId !== null ? leaves.get(a.goalId) : undefined;
-    const goals = leaf ? hexesOf(leaf) : [];
+    const goals = leaf ? hexesOf(leaf, a.stack) : [];
     const path = findPath(env, side, { units: a.stack.units, from: a.stack.hex, goals, threat, enemies }, p);
     if (path.reachable && Number.isFinite(path.turnsNeeded)) return { ...a, goalHex: path.goal, path };
     return { ...a, role: 'reserve', path: null };

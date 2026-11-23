@@ -26,7 +26,7 @@ import type { MoveState } from '@asl/rules';
 import type { H2Context } from './context';
 import { findPath, mfPerTurn } from './path';
 import type { PathResult } from './path';
-import { goalHexesFor, hexDistance } from './plan';
+import { goalHexKey, goalHexesFor, hexDistance, losFpRangeOf } from './plan';
 import type { TurnPlan } from './plan';
 import { stackHexOf } from './roles';
 import type { Assignment } from './roles';
@@ -121,7 +121,8 @@ export function goalsOf(ctx: H2Context, plan: TurnPlan, a: Assignment | undefine
   if (a && a.role === 'maneuver' && a.goalId !== null) {
     const leaf = plan.active.leaves.find((l) => l.id === a.goalId);
     if (leaf) {
-      const hs = ctx.mem.staticGoalHexes.get(`${plan.key}|${leaf.id}`) ?? goalHexesFor(ctx.env, ctx.side, leaf, ctx.p);
+      const range = losFpRangeOf(ctx.env, leaf, a.stack, ctx.p);
+      const hs = ctx.mem.staticGoalHexes.get(goalHexKey(plan.key, leaf, range)) ?? goalHexesFor(ctx.env, ctx.side, leaf, ctx.p, range);
       return sortedUnique(leaf.verb === 'control' || leaf.verb === 'vpTally' ? usefulControlHexes(ctx, leaf, hs, scene) : hs);
     }
   }
