@@ -14,10 +14,10 @@ import { rolloutSeed, seededView } from '../src/search/seeds';
 import { createSlicer, rollout, simulateRollout } from '../src/search/sim';
 import type { RolloutSpec, SimStats } from '../src/search/sim';
 
-// seededView is the only way a rollout gets its dice: the mock calls through and only records how it is called.
-vi.mock('../src/search/seeds', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../src/search/seeds')>();
-  return { ...actual, seededView: vi.fn(actual.seededView) };
+// rngFor calls through; it is wrapped only to see which tie-break streams a rollout builds.
+vi.mock('../src/util', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/util')>();
+  return { ...actual, rngFor: vi.fn(actual.rngFor) };
 });
 
 afterEach(() => vi.restoreAllMocks());
@@ -61,9 +61,17 @@ function startOf(id: string, which: 'attacker' | 'defender', nth = 1): Start {
 
 /**
  * Plays by hand what a rollout without a second preset plays: H2 with `seatOver` on the seat and the DEFAULT H2 on the other
- * side, on an unfrozen engine, from the rollout-seeded view, until the `boundaries`-th Player Turn change.
+ * side, on an unfrozen engine, from the rollout-seeded view, until the `boundaries`-th Player Turn change. With `second`, the
+ * seat gets a new policy with `second.over` at the `second.at`-th change (and a new tie-break stream when `restartStream`).
  */
-function manualPlay(s: Start, seatOver: Partial<Heuristic2Params>, boundaries: number, searchIndex = 0, rolloutIndex = 0): GameState {
+function manualPlay(
+  s: Start,
+  seatOver: Partial<Heuristic2Params>,
+  boundaries: number,
+  second?: { over: Partial<Heuristic2Params>; at: number; restartStream: boolean },
+  searchIndex = 0,
+  rolloutIndex = 0,
+): GameState {
   const sim = new Engine(s.init.engine.ruleset, s.init.engine.statics, { unfrozen: true });
   const seat = s.init.side;
   const seed = rolloutSeed(s.init.seed, seat, searchIndex, rolloutIndex);
@@ -84,6 +92,10 @@ function manualPlay(s: Start, seatOver: Partial<Heuristic2Params>, boundaries: n
     if (k !== key) {
       key = k;
       if (++changes === boundaries) break;
+      if (second && changes === second.at) {
+        pol.set(seat, createHeuristic2Policy({ ...s.init, engine: sim }, mergeParams2(second.over)));
+        if (second.restartStream) rand.set(seat, rngFor(seed, seat, 'h2-rollout'));
+      }
     }
     const owner = sim.currentDecision(state)!.owner;
     const legal = sim.legalActions(state, owner);
@@ -398,17 +410,9 @@ describe('[SRC-003] macro-actions at one rollout index', () => {
     const b = await firstState({ preset: { maxActionsPerPhase: 1, wPathExposure: 0 }, rolloutIndex: 4 });
     const c = await firstState({ preset: {}, rolloutIndex: 5 });
     expect(b).toEqual(a);
-    expect(a.rng).toEqual(seedRng(rolloutSeed(s.init.seed, s.init.side, 0, 4)));
+    expect(a).toEqual(seededView(s.view, s.init.seed, s.init.side, 0, 4));
     expect(c.rng).not.toEqual(a.rng);
     expect({ ...c, rng: a.rng }).toEqual(a);
-  });
-
-  it('every rollout takes its starting state from seededView(view, match seed, seat, search index, rollout index)', async () => {
-    const s = startOf('sk-s7', 'defender');
-    vi.mocked(seededView).mockClear();
-    await simulateRollout(spec(s, { searchIndex: 2, rolloutIndex: 5, opponentTurns: 0, maxActions: 1 }), { sliceMs: 0 });
-    expect(seededView).toHaveBeenCalledTimes(1);
-    expect(seededView).toHaveBeenCalledWith(s.view, s.init.seed, s.init.side, 2, 5);
   });
 });
 
@@ -428,6 +432,20 @@ describe('[SRC-006] opponentTurns 2', () => {
     // The seat's second own turn is inside the same segment: its parameters are the first preset's, not the defaults.
     expect(capped.final).toEqual(manualPlay(s, cap, 4));
     expect(capped.final).not.toEqual(plain.final);
+  });
+
+  it('depth 2: the seat gets a new policy AND a restarted tie-break stream at its second segment, the opponent keeps both', async () => {
+    const s = startOf('sk-s7', 'attacker');
+    const cap = { maxActionsPerPhase: 1 };
+    // Segment 1 plays the defaults, segment 2 the capped preset; a segment is two Player Turns, so the switch is at change 2.
+    vi.mocked(rngFor).mockClear();
+    const r = await simulateRollout(spec(s, { preset2: cap }), { sliceMs: 0 });
+    const seed = rolloutSeed(s.init.seed, s.init.side, 0, 0);
+    const other = s.init.scenario.sides.map((x) => x.side).find((x) => x !== s.init.side)!;
+    const built = vi.mocked(rngFor).mock.calls.filter((c) => c[0] === seed && c[2] === 'h2-rollout').map((c) => c[1]);
+    expect(built.filter((side) => side === s.init.side)).toHaveLength(2);
+    expect(built.filter((side) => side === other)).toHaveLength(1);
+    expect(r.final).toEqual(manualPlay(s, {}, 4, { over: cap, at: 2, restartStream: true }));
   });
 });
 
@@ -469,6 +487,7 @@ describe('[SRC-009] cooperative time-slicing', () => {
     const s = startOf('sk-s7', 'attacker');
     const slicer = createSlicer({ sliceMs: 0 });
     const stats = freshStats();
+    await expect(rollout(spec(s), { slicer, sliceMs: 30, stats })).rejects.toThrow(RangeError);
     await expect(rollout(spec(s), { slicer, sliceMs: 30, stats })).rejects.toThrow(/slicer.*sliceMs/);
     await expect(rollout(spec(s), { slicer, now: () => 0, stats })).rejects.toThrow(/slicer.*now/);
     await expect(rollout(spec(s), { slicer, signal: new AbortController().signal, stats })).rejects.toThrow(/slicer.*signal/);

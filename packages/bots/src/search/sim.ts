@@ -14,9 +14,9 @@
  * the other side plays Heuristic 2 at its DEFAULT parameters (SRC-006). Every rollout builds its own policy (hence its own
  * memory: plan, loop caps) for each side, lazily, and a new one for the seat when segment 2 starts. Heuristic 2's tie-break
  * generator `rand` is `rngFor(rolloutSeed, side, 'h2-rollout')`, one per side and rollout. Two things follow from "a new
- * policy for the seat when segment 2 starts", both deliberate and deterministic: the seat's tie-break stream `rand` is NOT
- * renewed (it keeps running through segment 2, while the policy's own memory restarts), and the opponent's policy, memory
- * and stream persist across the segments (it plays one continuous game at its default parameters).
+ * policy for the seat when segment 2 starts", both deliberate and deterministic: the seat's tie-break stream `rand` RESTARTS
+ * with the new policy (the same seed again, so segment 2 draws the numbers segment 1 drew first), and the opponent's policy,
+ * memory and stream persist across the segments (it plays one continuous game at its default parameters).
  *
  * Truncation. A rollout that stops for any reason other than a Player Turn boundary or the end of the game (the action cap,
  * a position without a decision, a decision without legal actions) is still valued by `evaluate`, but reports why in
@@ -38,7 +38,7 @@ import { mergeParams2 } from '../heuristic2/params';
 import type { Heuristic2Params } from '../heuristic2/params';
 import { createHeuristic2Policy } from '../heuristic2/policy';
 import { evaluate } from './eval';
-import { rolloutSeed, seededView } from './seeds';
+import { rolloutSeed, viewWithSeed } from './seeds';
 
 /** Work (ms) after which the simulator yields to the event loop (SRC-009). */
 export const DEFAULT_SLICE_MS = 30;
@@ -170,7 +170,7 @@ export async function simulateRollout(spec: RolloutSpec, run: RunOptions = {}): 
   // Player Turns alternate, so a segment is the own turn plus `opponentTurns` opponent turns and the own turns between them.
   const segmentLength = opponentTurns === 0 ? 1 : 2 * opponentTurns;
   if (run.slicer && (run.sliceMs !== undefined || run.now !== undefined || run.signal !== undefined)) {
-    throw new Error('rollout: a slicer replaces sliceMs, now and signal, do not give them together with one');
+    throw new RangeError('rollout: a slicer replaces sliceMs, now and signal, do not give them together with one');
   }
   const slicer = run.slicer ?? createSlicer(run);
   const stats = run.stats;
@@ -193,7 +193,7 @@ export async function simulateRollout(spec: RolloutSpec, run: RunOptions = {}): 
     return p;
   };
 
-  let state: GameState = seededView(view, init.seed, seat, spec.searchIndex, spec.rolloutIndex);
+  let state: GameState = viewWithSeed(view, seed);
   let key = playerTurnOf(state);
   let turnIndex = 0;
   let played = 0;

@@ -16,7 +16,12 @@ export function rolloutSeed(matchSeed: string, seat: SideId, searchIndex: number
   return JSON.stringify(['rollout', matchSeed, seat, searchIndex, rolloutIndex]);
 }
 
+/** `view` with its generator replaced by the one of the rollout seed `seed`; the view itself is not changed. */
+export function viewWithSeed(view: GameState, seed: string): GameState {
+  return { ...view, rng: seedRng(seed) };
+}
+
 /** `view` with its generator replaced by the one of `rolloutSeed(...)`; the view itself is not changed. */
 export function seededView(view: GameState, matchSeed: string, seat: SideId, searchIndex: number, rolloutIndex: number): GameState {
-  return { ...view, rng: seedRng(rolloutSeed(matchSeed, seat, searchIndex, rolloutIndex)) };
+  return viewWithSeed(view, rolloutSeed(matchSeed, seat, searchIndex, rolloutIndex));
 }
