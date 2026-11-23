@@ -102,6 +102,12 @@ export interface Goal {
    * building (the most groups already there, then the lowest id), never every building on the map.
    */
   targets: VictoryTarget[];
+  /**
+   * Only for a `clear` goal: every hex of the area(s) the condition is about (`noGoodOrderEnemyIn`: its area; `clearAreas`: all its
+   * areas), sorted and unique, whatever their holders: `targets` keeps only the hexes with a holder. `fixClearPosture` (the defender)
+   * walks to the free ones; nothing else reads it.
+   */
+  area?: HexId[];
   children: Goal[];
   exit?: { hexes: HexId[]; afvVpRequired: number; afvVpCurrent: number };
   veto?: { current: number; limit: number; margin: number };
@@ -295,7 +301,10 @@ function buildGoal(env: QueryEnv, vc: VictoryCondition, id: string): Goal {
     return goal;
   }
   goal.progress = leafProgress(vc, obs);
-  if (verb === 'clear') applyClear(goal, vc, obs, env);
+  if (verb === 'clear') {
+    goal.area = [...new Set(obs.targets.flatMap((t) => t.hexes))].sort();
+    applyClear(goal, vc, obs, env);
+  }
   if (verb === 'together') goal.targets = bestBuilding(obs.targets);
   if ((vc.kind === 'gunsEliminatedOrCaptured' || vc.kind === 'occupyGunHexes') && metricOf(obs, 'qualifyingGuns')?.current === 0) goal.required = null;
   if (vc.kind === 'exitVp' || vc.kind === 'exitForce') {
