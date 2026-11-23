@@ -2,6 +2,7 @@ import type { Action, GameResult } from '@asl/engine';
 import type { AarDoc, AarPlayer } from '@asl/platform';
 import type { ArenaSetup } from './arenaSetup';
 import { findBot } from '@asl/bots';
+import { botLabel } from '../ai/bots';
 
 /**
  * The after action report of an arena game, built here from the seed and the actions the two bots played (nothing
@@ -13,7 +14,8 @@ export async function buildArenaReport(setup: ArenaSetup, actions: Action[], res
   const { scenario, seed, bots } = setup;
   const players: Record<string, AarPlayer> = {};
   scenario.sides.forEach((s, i) => {
-    const bot = findBot(bots[i === 0 ? 0 : 1])?.name ?? bots[i === 0 ? 0 : 1];
+    const found = findBot(bots[i === 0 ? 0 : 1]);
+    const bot = found ? botLabel(found) : bots[i === 0 ? 0 : 1];
     players[s.side] = { uid: null, nickname: `Computer (${bot})`, computer: true };
   });
   const now = new Date();
