@@ -65,19 +65,26 @@ function assignmentOf(plan: TurnPlan, units: readonly PieceId[]): Assignment | u
   return undefined;
 }
 
-/** What one decision knows about the map: the visible enemy stacks and the hexes they and the own units are in. */
-interface Scene {
+/**
+ * What one decision knows about the map: the visible enemy stacks and the hexes they and the own units are in (with
+ * `fixVehicleInTarget` only the own personnel: a vehicle does not gain Control).
+ */
+export interface Scene {
   enemies: ReturnType<typeof enemyStacks>;
   enemyAt: Set<HexId>;
   ownAt: Set<HexId>;
 }
 
-function sceneOf(ctx: H2Context): Scene {
+/** Exported for tests. */
+export function sceneOf(ctx: H2Context): Scene {
   const enemies = enemyStacks(ctx.env, ctx.side, ctx.p);
   const ownAt = new Set<HexId>();
   for (const id of Object.keys(ctx.env.state.pieces).sort()) {
     const pc = ctx.env.state.pieces[id]!;
-    if (pc.side === ctx.side && pc.loc.kind === 'hex' && stackHexOf(ctx.env, pc) !== null) ownAt.add(pc.loc.hex);
+    if (pc.side !== ctx.side || pc.loc.kind !== 'hex' || stackHexOf(ctx.env, pc) === null) continue;
+    // [FIX-001] A vehicle never gains building Control, so it does not make a target hex "held".
+    if (ctx.p.fixVehicleInTarget === 1 && isVehicle(ctx.env, pc.id)) continue;
+    ownAt.add(pc.loc.hex);
   }
   return { enemies, enemyAt: new Set(enemies.map((s) => s.hex)), ownAt };
 }
@@ -106,9 +113,9 @@ function usefulControlHexes(ctx: H2Context, leaf: Goal, hexes: HexId[], scene: S
 /**
  * The hexes a stack walks to now: a MANEUVER stack's leaf goal hexes (re-read from the view: Control changes as it
  * moves; for `control` / `vpTally` only the useful ones, see `usefulControlHexes`); any other stack's goal hex; with
- * neither (an unknown stack, a stack without a goal) the plan's goal hexes.
+ * neither (an unknown stack, a stack without a goal) the plan's goal hexes. Exported for tests.
  */
-function goalsOf(ctx: H2Context, plan: TurnPlan, a: Assignment | undefined, scene: Scene): HexId[] {
+export function goalsOf(ctx: H2Context, plan: TurnPlan, a: Assignment | undefined, scene: Scene): HexId[] {
   if (a && a.role === 'maneuver' && a.goalId !== null) {
     const leaf = plan.active.leaves.find((l) => l.id === a.goalId);
     if (leaf) {
