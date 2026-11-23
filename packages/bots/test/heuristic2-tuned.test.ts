@@ -42,7 +42,7 @@ function seat(sc: { sides: { side: SideId }[] }, side: SideId, bot: BotRuntime, 
 describe('Heuristic 2.2 (tuned, work in progress) in the picker', () => {
   it('is registered under its own id, name and version, between heuristic2 and heuristic2-v20', () => {
     const ids = BOT_CHOICES.map((b) => b.id);
-    expect(ids).toEqual(['random', 'pass', 'heuristic', 'heuristic2', 'heuristic2-t0', 'heuristic2-v20']);
+    expect(ids).toEqual(['random', 'pass', 'heuristic', 'heuristic2', 'heuristic2-t0', 'heuristic2-d1', 'heuristic2-d2', 'heuristic2-v20']);
     expect(Object.keys(BOTS)).toEqual(ids);
     expect(BOT_CHOICES.find((b) => b.id === 'heuristic2-t0')).toEqual({ id: 'heuristic2-t0', name: 'Heuristic 2.2 (tuned, work in progress)' });
     expect(findBot('heuristic2-t0')).toBe(heuristic2TunedWipBot);

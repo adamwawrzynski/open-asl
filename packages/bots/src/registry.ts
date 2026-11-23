@@ -1,5 +1,5 @@
 import { heuristicBot } from './heuristic';
-import { heuristic2Bot, heuristic2LegacyBot, heuristic2TunedWipBot } from './heuristic2';
+import { heuristic2Bot, heuristic2LegacyBot, heuristic2TunedWipBot, heuristic2DefenderWipABot, heuristic2DefenderWipBBot } from './heuristic2';
 import { passBot } from './pass';
 import { randomBot } from './random';
 import type { BotRuntime } from './types';
@@ -11,6 +11,8 @@ export const BOTS: Record<string, BotRuntime> = {
   heuristic: heuristicBot,
   heuristic2: heuristic2Bot,
   'heuristic2-t0': heuristic2TunedWipBot,
+  'heuristic2-d1': heuristic2DefenderWipABot,
+  'heuristic2-d2': heuristic2DefenderWipBBot,
   'heuristic2-v20': heuristic2LegacyBot,
 };
 
