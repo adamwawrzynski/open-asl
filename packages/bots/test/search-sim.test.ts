@@ -14,6 +14,12 @@ import { rolloutSeed, seededView } from '../src/search/seeds';
 import { createSlicer, rollout, simulateRollout } from '../src/search/sim';
 import type { RolloutSpec, SimStats } from '../src/search/sim';
 
+// seededView is the only way a rollout gets its dice: the mock calls through and only records how it is called.
+vi.mock('../src/search/seeds', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/search/seeds')>();
+  return { ...actual, seededView: vi.fn(actual.seededView) };
+});
+
 afterEach(() => vi.restoreAllMocks());
 
 interface Start {
@@ -53,6 +59,39 @@ function startOf(id: string, which: 'attacker' | 'defender', nth = 1): Start {
   return { init: { scenario: sc, side: seat, engine, seed }, view: redactState(engine, state, seat) };
 }
 
+/**
+ * Plays by hand what a rollout without a second preset plays: H2 with `seatOver` on the seat and the DEFAULT H2 on the other
+ * side, on an unfrozen engine, from the rollout-seeded view, until the `boundaries`-th Player Turn change.
+ */
+function manualPlay(s: Start, seatOver: Partial<Heuristic2Params>, boundaries: number, searchIndex = 0, rolloutIndex = 0): GameState {
+  const sim = new Engine(s.init.engine.ruleset, s.init.engine.statics, { unfrozen: true });
+  const seat = s.init.side;
+  const seed = rolloutSeed(s.init.seed, seat, searchIndex, rolloutIndex);
+  const other = s.init.scenario.sides.map((x) => x.side).find((x) => x !== seat)!;
+  const pol = new Map([
+    [seat, createHeuristic2Policy({ ...s.init, engine: sim }, mergeParams2(seatOver))],
+    [other, createHeuristic2Policy({ ...s.init, engine: sim, side: other }, dflt)],
+  ]);
+  const rand = new Map([
+    [seat, rngFor(seed, seat, 'h2-rollout')],
+    [other, rngFor(seed, other, 'h2-rollout')],
+  ]);
+  let state: GameState = { ...s.view, rng: seedRng(seed) };
+  let changes = 0;
+  let key = `${state.turn}|${state.attacker}`;
+  while (!state.result) {
+    const k = `${state.turn}|${state.attacker}`;
+    if (k !== key) {
+      key = k;
+      if (++changes === boundaries) break;
+    }
+    const owner = sim.currentDecision(state)!.owner;
+    const legal = sim.legalActions(state, owner);
+    state = sim.submit(state, pol.get(owner)!({ view: state, legal, rand: rand.get(owner)!, signal: new AbortController().signal })).state;
+  }
+  return state;
+}
+
 const spec = (s: Start, over: Partial<RolloutSpec> = {}): RolloutSpec => ({
   init: s.init,
   view: s.view,
@@ -63,6 +102,8 @@ const spec = (s: Start, over: Partial<RolloutSpec> = {}): RolloutSpec => ({
   rolloutIndex: 0,
   ...over,
 });
+
+const freshStats = (): SimStats => ({ rollouts: 0, actions: 0, wallMs: 0, truncated: 0 });
 
 /** A clock that advances `step` ms on every reading. */
 const stepClock = (step: number): (() => number) => {
@@ -164,8 +205,8 @@ describe('[SRC-003][SRC-002] rollout from a view', () => {
 describe('[SRC-006] truncation and seats', () => {
   it('stops at the first state after the rest of the own Player Turn with opponentTurns 0 and after one opponent Player Turn with 1', async () => {
     const s = startOf('sk-s7', 'attacker');
-    const stats0: SimStats = { rollouts: 0, actions: 0, wallMs: 0 };
-    const stats1: SimStats = { rollouts: 0, actions: 0, wallMs: 0 };
+    const stats0 = freshStats();
+    const stats1 = freshStats();
     const own = await simulateRollout(spec(s, { opponentTurns: 0 }), { sliceMs: 0, stats: stats0 });
     const one = await simulateRollout(spec(s, { opponentTurns: 1 }), { sliceMs: 0, stats: stats1 });
     expect(own.final.result).toBeNull();
@@ -183,13 +224,13 @@ describe('[SRC-006] truncation and seats', () => {
   it('depth 2 plays a second own Player Turn with the second preset and then again opponentTurns opponent turns', async () => {
     const s = startOf('sk-s7', 'attacker');
     const d1 = await simulateRollout(spec(s), { sliceMs: 0 });
-    const stats: SimStats = { rollouts: 0, actions: 0, wallMs: 0 };
+    const stats = freshStats();
     const d2 = await simulateRollout(spec(s, { preset2: {} }), { sliceMs: 0, stats });
     expect(d2.final.result).toBeNull();
     expect(d2.final.attacker).toBe(s.init.side);
     expect(d2.final.turn).toBe(d1.final.turn + 1);
     // The second preset really drives the second own Player Turn: a loop cap of 1 action per phase plays far fewer actions.
-    const capped: SimStats = { rollouts: 0, actions: 0, wallMs: 0 };
+    const capped = freshStats();
     await simulateRollout(spec(s, { preset2: { maxActionsPerPhase: 1 } }), { sliceMs: 0, stats: capped });
     expect(capped.actions).toBeLessThan(stats.actions);
   });
@@ -206,7 +247,7 @@ describe('[SRC-006] truncation and seats', () => {
 
   it('a finished view plays nothing and is valued from the engine outcome', async () => {
     const s = startOf('sk-s7', 'attacker');
-    const stats: SimStats = { rollouts: 0, actions: 0, wallMs: 0 };
+    const stats = freshStats();
     const won = { ...s.view, result: { winner: s.init.side, reason: 'test' } };
     expect(await rollout(spec(s, { view: won }), { sliceMs: 0, stats })).toBe(1);
     expect(stats.actions).toBe(0);
@@ -234,34 +275,7 @@ describe('[SRC-006] truncation and seats', () => {
   for (const which of ['attacker', 'defender'] as const) it(`plays plain H2 on both seats as the ${which}: the seat with base + preset, the opponent at the DEFAULT parameters (matches a manual play)`, async () => {
     const s = startOf('sk-s7', which);
     const cap = { maxActionsPerPhase: 1 };
-    const manual = (seatOver: Partial<Heuristic2Params>): GameState => {
-      const sim = new Engine(s.init.engine.ruleset, s.init.engine.statics, { unfrozen: true });
-      const seat = s.init.side;
-      const seed = rolloutSeed(s.init.seed, seat, 0, 0);
-      const other = s.init.scenario.sides.map((x) => x.side).find((x) => x !== seat)!;
-      const pol = new Map([
-        [seat, createHeuristic2Policy({ ...s.init, engine: sim }, mergeParams2(seatOver))],
-        [other, createHeuristic2Policy({ ...s.init, engine: sim, side: other }, dflt)],
-      ]);
-      const rand = new Map([
-        [seat, rngFor(seed, seat, 'h2-rollout')],
-        [other, rngFor(seed, other, 'h2-rollout')],
-      ]);
-      let state: GameState = { ...s.view, rng: seedRng(seed) };
-      let changes = 0;
-      let key = `${state.turn}|${state.attacker}`;
-      while (!state.result) {
-        const k = `${state.turn}|${state.attacker}`;
-        if (k !== key) {
-          key = k;
-          if (++changes === 2) break;
-        }
-        const owner = sim.currentDecision(state)!.owner;
-        const legal = sim.legalActions(state, owner);
-        state = sim.submit(state, pol.get(owner)!({ view: state, legal, rand: rand.get(owner)!, signal: new AbortController().signal })).state;
-      }
-      return state;
-    };
+    const manual = (seatOver: Partial<Heuristic2Params>): GameState => manualPlay(s, seatOver, 2);
     const viaBase = await simulateRollout(spec(s, { base: cap }), { sliceMs: 0 });
     const viaPreset = await simulateRollout(spec(s, { preset: cap }), { sliceMs: 0 });
     const plain = await simulateRollout(spec(s), { sliceMs: 0 });
@@ -280,7 +294,7 @@ describe('[SRC-006] truncation and seats', () => {
       calls.push(state);
       return orig.call(this, state, side, types);
     });
-    const stats: SimStats = { rollouts: 0, actions: 0, wallMs: 0 };
+    const stats = freshStats();
     await rollout(spec(s), { sliceMs: 0, stats });
     expect(calls.length).toBe(stats.actions);
     expect(calls[0]!.rng).toEqual(seedRng(rolloutSeed(s.init.seed, s.init.side, 0, 0)));
@@ -296,10 +310,124 @@ describe('[SRC-006] truncation and seats', () => {
 
   it('a rollout stops at its action cap and values the position it reached', async () => {
     const s = startOf('sk-s7', 'attacker');
-    const stats: SimStats = { rollouts: 0, actions: 0, wallMs: 0 };
+    const stats = freshStats();
     const r = await simulateRollout(spec(s, { maxActions: 3 }), { sliceMs: 0, stats });
     expect(stats.actions).toBe(3);
     expect(r.value).toBe(evaluate(r.final, s.init.side, s.init.engine));
+  });
+});
+
+describe('[SRC-006] truncated rollouts are reported', () => {
+  it('a rollout that reaches its Player Turn boundary, or a finished game, is not truncated', async () => {
+    const s = startOf('sk-s7', 'attacker');
+    const stats = freshStats();
+    const r = await simulateRollout(spec(s), { sliceMs: 0, stats });
+    expect(r.truncated).toBeNull();
+    const won = { ...s.view, result: { winner: s.init.side, reason: 'test' } };
+    expect((await simulateRollout(spec(s, { view: won }), { sliceMs: 0, stats })).truncated).toBeNull();
+    expect(stats.rollouts).toBe(2);
+    expect(stats.truncated).toBe(0);
+  });
+
+  it('the action cap is reported as `maxActions` and counted; the value is still the one of the position reached', async () => {
+    const s = startOf('sk-s7', 'attacker');
+    const stats = freshStats();
+    const r = await simulateRollout(spec(s, { maxActions: 3 }), { sliceMs: 0, stats });
+    expect(r.truncated).toBe('maxActions');
+    expect(r.value).toBe(evaluate(r.final, s.init.side, s.init.engine));
+    await simulateRollout(spec(s, { maxActions: 4, rolloutIndex: 1 }), { sliceMs: 0, stats });
+    expect(stats.truncated).toBe(2);
+    expect(stats.rollouts).toBe(2);
+  });
+
+  it('a cap that equals the number of actions the rollout needs is not a truncation', async () => {
+    const s = startOf('sk-s7', 'attacker');
+    const stats = freshStats();
+    const full = await simulateRollout(spec(s), { sliceMs: 0, stats });
+    const exact = await simulateRollout(spec(s, { maxActions: stats.actions }), { sliceMs: 0 });
+    expect(exact.truncated).toBeNull();
+    expect(exact.final).toEqual(full.final);
+    expect((await simulateRollout(spec(s, { maxActions: stats.actions - 1 }), { sliceMs: 0 })).truncated).toBe('maxActions');
+  });
+
+  it('a position without a decision is reported as `noDecision`', async () => {
+    const s = startOf('sk-s7', 'attacker');
+    const orig = Engine.prototype.currentDecision;
+    let calls = 0;
+    vi.spyOn(Engine.prototype, 'currentDecision').mockImplementation(function (this: Engine, state: GameState) {
+      return ++calls > 4 ? undefined : orig.call(this, state);
+    });
+    const stats = freshStats();
+    const r = await simulateRollout(spec(s), { sliceMs: 0, stats });
+    expect(r.truncated).toBe('noDecision');
+    expect(stats.actions).toBeGreaterThan(0);
+    expect(stats.actions).toBeLessThan(40);
+    expect(stats.truncated).toBe(1);
+  });
+
+  it('a decision without legal actions is reported as `noLegalActions`', async () => {
+    const s = startOf('sk-s7', 'attacker');
+    const orig = Engine.prototype.legalActions;
+    let calls = 0;
+    vi.spyOn(Engine.prototype, 'legalActions').mockImplementation(function (this: Engine, state: GameState, side: string, types?: readonly string[]) {
+      return ++calls > 4 ? [] : orig.call(this, state, side, types);
+    });
+    const stats = freshStats();
+    const r = await simulateRollout(spec(s), { sliceMs: 0, stats });
+    expect(r.truncated).toBe('noLegalActions');
+    expect(stats.actions).toBe(4);
+    expect(stats.truncated).toBe(1);
+  });
+});
+
+describe('[SRC-003] macro-actions at one rollout index', () => {
+  it('Common random numbers: rollouts of different presets at the same rollout index start from the same dice and the same state, another index does not', async () => {
+    const s = startOf('sk-s7', 'attacker');
+    const firstState = async (over: Partial<RolloutSpec>): Promise<GameState> => {
+      const calls: GameState[] = [];
+      const orig = Engine.prototype.legalActions;
+      const spy = vi.spyOn(Engine.prototype, 'legalActions').mockImplementation(function (this: Engine, state: GameState, side: string, types?: readonly string[]) {
+        calls.push(state);
+        return orig.call(this, state, side, types);
+      });
+      await simulateRollout(spec(s, { opponentTurns: 0, maxActions: 1, ...over }), { sliceMs: 0 });
+      spy.mockRestore();
+      return calls[0]!;
+    };
+    const a = await firstState({ preset: {}, rolloutIndex: 4 });
+    const b = await firstState({ preset: { maxActionsPerPhase: 1, wPathExposure: 0 }, rolloutIndex: 4 });
+    const c = await firstState({ preset: {}, rolloutIndex: 5 });
+    expect(b).toEqual(a);
+    expect(a.rng).toEqual(seedRng(rolloutSeed(s.init.seed, s.init.side, 0, 4)));
+    expect(c.rng).not.toEqual(a.rng);
+    expect({ ...c, rng: a.rng }).toEqual(a);
+  });
+
+  it('every rollout takes its starting state from seededView(view, match seed, seat, search index, rollout index)', async () => {
+    const s = startOf('sk-s7', 'defender');
+    vi.mocked(seededView).mockClear();
+    await simulateRollout(spec(s, { searchIndex: 2, rolloutIndex: 5, opponentTurns: 0, maxActions: 1 }), { sliceMs: 0 });
+    expect(seededView).toHaveBeenCalledTimes(1);
+    expect(seededView).toHaveBeenCalledWith(s.view, s.init.seed, s.init.side, 2, 5);
+  });
+});
+
+describe('[SRC-006] opponentTurns 2', () => {
+  it('plays the own turn between the two opponent turns with the segment parameters and stops two game turns on', async () => {
+    const s = startOf('sk-s7', 'attacker');
+    const cap = { maxActionsPerPhase: 1 };
+    const plain = await simulateRollout(spec(s, { opponentTurns: 2 }), { sliceMs: 0 });
+    const capped = await simulateRollout(spec(s, { opponentTurns: 2, preset: cap }), { sliceMs: 0 });
+    expect(plain.truncated).toBeNull();
+    expect(plain.final.result).toBeNull();
+    // Own turn, opponent turn, own turn, opponent turn, then the seat's turn again: two game turns later.
+    expect(plain.final.attacker).toBe(s.init.side);
+    expect(plain.final.turn).toBe(s.view.turn + 2);
+    expect(plain.final.phase).toBe('RPh');
+    expect(plain.final).toEqual(manualPlay(s, {}, 4));
+    // The seat's second own turn is inside the same segment: its parameters are the first preset's, not the defaults.
+    expect(capped.final).toEqual(manualPlay(s, cap, 4));
+    expect(capped.final).not.toEqual(plain.final);
   });
 });
 
@@ -337,6 +465,17 @@ describe('[SRC-009] cooperative time-slicing', () => {
     expect(slicer.yields).toBeGreaterThan(0);
   });
 
+  it('a shared slicer replaces the slice options: giving both is an error, not a silent choice', async () => {
+    const s = startOf('sk-s7', 'attacker');
+    const slicer = createSlicer({ sliceMs: 0 });
+    const stats = freshStats();
+    await expect(rollout(spec(s), { slicer, sliceMs: 30, stats })).rejects.toThrow(/slicer.*sliceMs/);
+    await expect(rollout(spec(s), { slicer, now: () => 0, stats })).rejects.toThrow(/slicer.*now/);
+    await expect(rollout(spec(s), { slicer, signal: new AbortController().signal, stats })).rejects.toThrow(/slicer.*signal/);
+    expect(stats.actions).toBe(0);
+    expect((await simulateRollout(spec(s, { opponentTurns: 0 }), { slicer, stats })).truncated).toBeNull();
+  });
+
   it('rejects an invalid slice length', () => {
     expect(() => createSlicer({ sliceMs: -1 })).toThrow(RangeError);
     expect(() => createSlicer({ sliceMs: Number.NaN })).toThrow(RangeError);
@@ -344,7 +483,7 @@ describe('[SRC-009] cooperative time-slicing', () => {
 
   it('Abort: the rollout stops at the next yield after the signal fires and rejects with an AbortError', async () => {
     const s = startOf('sk-s7', 'attacker');
-    const full: SimStats = { rollouts: 0, actions: 0, wallMs: 0 };
+    const full = freshStats();
     await rollout(spec(s), { sliceMs: 0, stats: full });
     const ac = new AbortController();
     let t = 0;
@@ -353,7 +492,7 @@ describe('[SRC-009] cooperative time-slicing', () => {
       if (t === 100) ac.abort();
       return t;
     };
-    const stats: SimStats = { rollouts: 0, actions: 0, wallMs: 0 };
+    const stats = freshStats();
     const slicer = createSlicer({ sliceMs: 30, now, signal: ac.signal });
     const err = await rollout(spec(s), { slicer, stats }).then(
       () => null,
@@ -371,7 +510,7 @@ describe('[SRC-009] cooperative time-slicing', () => {
     const s = startOf('sk-s7', 'attacker');
     const ac = new AbortController();
     ac.abort();
-    const stats: SimStats = { rollouts: 0, actions: 0, wallMs: 0 };
+    const stats = freshStats();
     const slicer = createSlicer({ sliceMs: 30, now: stepClock(31), signal: ac.signal });
     await expect(rollout(spec(s), { slicer, stats })).rejects.toMatchObject({ name: 'AbortError' });
     expect(stats.actions).toBe(1);
@@ -381,7 +520,7 @@ describe('[SRC-009] cooperative time-slicing', () => {
 describe('[SRC-007] instrumentation does not influence results', () => {
   it('counts rollouts, engine actions and wall milliseconds, and the values are identical with and without it', async () => {
     const s = startOf('sk-s7', 'attacker');
-    const stats: SimStats = { rollouts: 0, actions: 0, wallMs: 0 };
+    const stats = freshStats();
     const a = await rollout(spec(s), { stats, slicer: createSlicer({ sliceMs: 0, now: stepClock(2) }) });
     await rollout(spec(s, { rolloutIndex: 1 }), { stats, slicer: createSlicer({ sliceMs: 0, now: stepClock(2) }) });
     const b = await rollout(spec(s), { sliceMs: 0 });

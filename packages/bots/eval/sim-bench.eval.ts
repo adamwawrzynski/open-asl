@@ -81,7 +81,7 @@ for (const id of SCEN) {
     const actions: number[] = [];
     for (const [p, s] of starts.entries()) {
       for (let r = 0; r < ROLLOUTS; r++) {
-        const stats: SimStats = { rollouts: 0, actions: 0, wallMs: 0 };
+        const stats: SimStats = { rollouts: 0, actions: 0, wallMs: 0, truncated: 0 };
         const spec: RolloutSpec = { init: { scenario: sc, side: s.seat, engine, seed }, view: s.view, base: {}, preset: {}, opponentTurns: OPP, searchIndex: p, rolloutIndex: r };
         const t = performance.now();
         await rollout(spec, { sliceMs: 0, stats });

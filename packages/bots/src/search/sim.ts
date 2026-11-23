@@ -13,7 +13,14 @@
  * Players. The seat plays Heuristic 2 with `base` + the segment's preset (all of its decisions, defensive ones included);
  * the other side plays Heuristic 2 at its DEFAULT parameters (SRC-006). Every rollout builds its own policy (hence its own
  * memory: plan, loop caps) for each side, lazily, and a new one for the seat when segment 2 starts. Heuristic 2's tie-break
- * generator `rand` is `rngFor(rolloutSeed, side, 'h2-rollout')`, one per side and rollout.
+ * generator `rand` is `rngFor(rolloutSeed, side, 'h2-rollout')`, one per side and rollout. Two things follow from "a new
+ * policy for the seat when segment 2 starts", both deliberate and deterministic: the seat's tie-break stream `rand` is NOT
+ * renewed (it keeps running through segment 2, while the policy's own memory restarts), and the opponent's policy, memory
+ * and stream persist across the segments (it plays one continuous game at its default parameters).
+ *
+ * Truncation. A rollout that stops for any reason other than a Player Turn boundary or the end of the game (the action cap,
+ * a position without a decision, a decision without legal actions) is still valued by `evaluate`, but reports why in
+ * `RolloutResult.truncated` and is counted in `SimStats.truncated`, so a caller can tell a degraded value from a normal one.
  *
  * Legal actions of every decision are `legalActions` of the simulated state, on an engine built from the bot's own
  * ruleset and statics (the line-of-sight mode included) that does not deep-freeze. The simulated state is the whole state
@@ -23,7 +30,7 @@
  * yield to the event loop when `sliceMs` ms have passed since the last one, then checks the abort signal. The clock only
  * decides when to yield; no value depends on it.
  */
-import { Engine, seedRng } from '@asl/engine';
+import { Engine } from '@asl/engine';
 import type { Action, GameState, SideId } from '@asl/engine';
 import type { BotChoose, BotInit } from '../types';
 import { rngFor } from '../util';
@@ -31,7 +38,7 @@ import { mergeParams2 } from '../heuristic2/params';
 import type { Heuristic2Params } from '../heuristic2/params';
 import { createHeuristic2Policy } from '../heuristic2/policy';
 import { evaluate } from './eval';
-import { rolloutSeed } from './seeds';
+import { rolloutSeed, seededView } from './seeds';
 
 /** Work (ms) after which the simulator yields to the event loop (SRC-009). */
 export const DEFAULT_SLICE_MS = 30;
@@ -46,6 +53,8 @@ export interface SimStats {
   actions: number;
   /** Clock milliseconds spent in rollouts (yields included). */
   wallMs: number;
+  /** Rollouts completed that stopped early for a `RolloutTruncation` reason (a subset of `rollouts`). */
+  truncated: number;
 }
 
 export interface SliceOptions {
@@ -116,16 +125,21 @@ export interface RolloutSpec {
 }
 
 export interface RunOptions extends SliceOptions {
-  /** A slicer shared with other rollouts; then `sliceMs`, `now` and `signal` are not used. */
+  /** A slicer shared with other rollouts. It replaces `sliceMs`, `now` and `signal`: giving any of them with it is an error. */
   slicer?: Slicer;
   stats?: SimStats;
 }
+
+/** Why a rollout stopped before its Player Turn boundary without the game being over. */
+export type RolloutTruncation = 'maxActions' | 'noDecision' | 'noLegalActions';
 
 export interface RolloutResult {
   /** `evaluate(final, seat)`. */
   value: number;
   /** The position the rollout stopped at. */
   final: GameState;
+  /** `null` when the rollout reached its boundary or the game ended, else why it stopped early (the value is of the position reached). */
+  truncated: RolloutTruncation | null;
 }
 
 type Policy = (req: BotChoose) => Action;
@@ -155,6 +169,9 @@ export async function simulateRollout(spec: RolloutSpec, run: RunOptions = {}): 
   }
   // Player Turns alternate, so a segment is the own turn plus `opponentTurns` opponent turns and the own turns between them.
   const segmentLength = opponentTurns === 0 ? 1 : 2 * opponentTurns;
+  if (run.slicer && (run.sliceMs !== undefined || run.now !== undefined || run.signal !== undefined)) {
+    throw new Error('rollout: a slicer replaces sliceMs, now and signal, do not give them together with one');
+  }
   const slicer = run.slicer ?? createSlicer(run);
   const stats = run.stats;
   const maxActions = spec.maxActions ?? DEFAULT_MAX_ROLLOUT_ACTIONS;
@@ -176,12 +193,13 @@ export async function simulateRollout(spec: RolloutSpec, run: RunOptions = {}): 
     return p;
   };
 
-  let state: GameState = { ...view, rng: seedRng(seed) };
+  let state: GameState = seededView(view, init.seed, seat, spec.searchIndex, spec.rolloutIndex);
   let key = playerTurnOf(state);
   let turnIndex = 0;
   let played = 0;
+  let truncated: RolloutTruncation | null = null;
   try {
-    while (!state.result && played < maxActions) {
+    while (!state.result) {
       const k = playerTurnOf(state);
       if (k !== key) {
         key = k;
@@ -192,10 +210,21 @@ export async function simulateRollout(spec: RolloutSpec, run: RunOptions = {}): 
           policies.delete(seat);
         }
       }
+      // After the boundary check: a cap that is exactly the length of the rollout is not a truncation.
+      if (played >= maxActions) {
+        truncated = 'maxActions';
+        break;
+      }
       const decision = engine.currentDecision(state);
-      if (!decision) break;
+      if (!decision) {
+        truncated = 'noDecision';
+        break;
+      }
       const legal = engine.legalActions(state, decision.owner);
-      if (legal.length === 0) break;
+      if (legal.length === 0) {
+        truncated = 'noLegalActions';
+        break;
+      }
       const policy = policyOf(decision.owner);
       const action = policy({ view: state, legal, rand: rands.get(decision.owner)!, signal });
       state = engine.submit(state, action).state;
@@ -204,8 +233,11 @@ export async function simulateRollout(spec: RolloutSpec, run: RunOptions = {}): 
       const pending = slicer.check();
       if (pending) await pending;
     }
-    if (stats) stats.rollouts++;
-    return { value: evaluate(state, seat, engine), final: state };
+    if (stats) {
+      stats.rollouts++;
+      if (truncated) stats.truncated++;
+    }
+    return { value: evaluate(state, seat, engine), final: state, truncated };
   } finally {
     if (stats) stats.wallMs += slicer.now() - startedAt;
   }
