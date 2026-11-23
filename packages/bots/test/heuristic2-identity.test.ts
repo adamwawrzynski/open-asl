@@ -7,7 +7,8 @@
  * recorded on the code before the `fix*` parameters existed. To re-record it (only when a decision change of an existing
  * bot is intended and accepted, never to make this test pass):
  *   UPDATE_IDENTITY=1 nice -n 10 pnpm --filter @asl/bots exec vitest run test/heuristic2-identity.test.ts
- * In that mode the games are played and recorded instead of compared (`--reporter=verbose` shows the time of each game).
+ * In that mode the games are played and recorded instead of compared (`--reporter=verbose` shows the time of each game);
+ * the fixture is written only when every game was recorded (a `-t` filter or a failing game leaves it untouched).
  *
  * Games: the scenarios below (all cheap and independent of any search bot), one fixed seed. `heuristic2` plays both seats
  * (its two seats are the same game, so it is recorded once); `heuristic2-t0` and `heuristic2-v20` play the attacker and the
@@ -80,7 +81,10 @@ describe('[FIX-007] heuristic2 identity golden master', () => {
     it.each(GAMES)('records $key (UPDATE_IDENTITY=1)', async ({ sid, b, role, key }) => {
       out.games[key] = await play(sid, b, role);
     });
-    afterAll(() => writeFileSync(FIXTURE, JSON.stringify(out, null, 1) + '\n'));
+    // Only a complete recording is written: a filtered run (`-t`) or a failed game must not truncate the fixture.
+    afterAll(() => {
+      if (GAMES.every((g) => g.key in out.games)) writeFileSync(FIXTURE, JSON.stringify(out, null, 1) + '\n');
+    });
     return;
   }
 
