@@ -147,7 +147,7 @@ type Policy = (req: BotChoose) => Action;
 const simEngines = new WeakMap<Engine, Engine>();
 
 /** The engine rollouts run on: the bot's ruleset and statics, no deep-freeze. Built once per bot engine (it holds no game state). */
-function simEngineFor(engine: Engine): Engine {
+export function simEngineFor(engine: Engine): Engine {
   let sim = simEngines.get(engine);
   if (!sim) {
     sim = new Engine(engine.ruleset, engine.statics, { unfrozen: true });
