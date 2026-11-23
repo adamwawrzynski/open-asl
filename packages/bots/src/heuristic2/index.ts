@@ -128,3 +128,14 @@ export const heuristic2DefenderWipBBot: BotRuntime = makeHeuristic2Bot(
   {},
   { id: 'heuristic2-d2', name: 'Heuristic 2.3 B (defender-tuned, work in progress)', version: '2.3-wip-b' },
 );
+
+/**
+ * The defaults with all six play-defect fixes on (`fixVehicleInTarget`, `fixLosFp`, `fixOwnMeleeFire`,
+ * `fixSmallArmsVsVehicles`, `fixCcAttack`, `fixClearPosture` at 1): the FULL candidate that the FIX-008 validation
+ * accepted. Nothing else differs from `heuristic2`, whose flags stay at 0.
+ */
+export const heuristic2PlayFixesBot: BotRuntime = makeHeuristic2Bot(
+  { fixVehicleInTarget: 1, fixLosFp: 1, fixOwnMeleeFire: 1, fixSmallArmsVsVehicles: 1, fixCcAttack: 1, fixClearPosture: 1 },
+  {},
+  { id: 'heuristic2-f1', name: 'Heuristic 2.4 (play fixes)', version: '2.4' },
+);
