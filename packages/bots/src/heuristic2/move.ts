@@ -16,7 +16,9 @@
  *  - `advance`: MANEUVER stacks advance into an adjacent goal hex (enemy-occupied only with `useCcAdvance`), else into
  *    the next hex of their path (off the map from an exit goal hex); an off-board stack that may still enter does so
  *    (it would be eliminated otherwise).
- *  - `cc.declare`: the declaration whose attackers are all MANEUVER units, in a goal hex; otherwise no attacks.
+ *  - `cc.declare`: the declaration whose attackers are all MANEUVER units, in a goal hex; otherwise no attacks. With
+ *    `fixCcAttack` the goal hex is not required, and when no declaration has only MANEUVER attackers the first declaration
+ *    with attacks that the rules list is taken (units of any role).
  */
 import type { Action, HexId, PieceId, QueryEnv } from '@asl/engine';
 import { hexOfLoc, statics } from '@asl/rules';
@@ -425,8 +427,10 @@ function chooseCc(ctx: H2Context, plan: TurnPlan, legal: Action[]): Action | nul
   const decls = legal.filter((a) => a.type === 'cc.declare');
   if (decls.length === 0) return null;
   const none = decls.find((a) => ((a.attacks as CcAttack[] | undefined) ?? []).length === 0) ?? null;
+  // `fixCcAttack`: whatever the units' roles and the hex, a declaration with attacks is taken when the rules list one.
+  const everyone = ctx.p.fixCcAttack === 1;
   const hex = (ctx.env.state.ext[CC_KEY] as { hex?: HexId } | undefined)?.hex;
-  if (hex === undefined || !plan.goalHexes.includes(hex)) return none;
+  if (!everyone && (hex === undefined || !plan.goalHexes.includes(hex))) return none;
   let best: Action | null = null;
   let bestN = 0;
   for (const d of decls) {
@@ -437,6 +441,7 @@ function chooseCc(ctx: H2Context, plan: TurnPlan, legal: Action[]): Action | nul
       bestN = attackers.length;
     }
   }
+  if (best === null && everyone) best = decls.find((a) => ((a.attacks as CcAttack[] | undefined) ?? []).length > 0) ?? null;
   return best ?? none;
 }
 
