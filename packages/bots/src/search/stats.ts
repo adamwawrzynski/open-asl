@@ -22,6 +22,8 @@ export interface SearchStats {
   swallowedErrors: number;
   /** `greedy2` only (0 for `mcts2`): searches in which the candidates' values were not all equal. */
   unequalDecisions: number;
+  /** The message of the last swallowed error, for diagnosis (`null` when there was none). */
+  lastError: string | null;
 }
 
 /** A bot session that also reports its statistics; `stats()` returns a copy, so a caller cannot change the counters. */
@@ -30,7 +32,7 @@ export interface SearchSession extends BotSession {
 }
 
 export function newSearchStats(): SearchStats {
-  return { decisions: 0, searches: 0, rollouts: 0, wallMs: 0, presetCounts: {}, fallbacks: 0, swallowedErrors: 0, unequalDecisions: 0 };
+  return { decisions: 0, searches: 0, rollouts: 0, wallMs: 0, presetCounts: {}, fallbacks: 0, swallowedErrors: 0, unequalDecisions: 0, lastError: null };
 }
 
 /** A copy of `stats` that shares nothing with it. */
@@ -38,7 +40,7 @@ export function copySearchStats(stats: SearchStats): SearchStats {
   return { ...stats, presetCounts: { ...stats.presetCounts } };
 }
 
-/** The share of searches whose candidates' values were not all equal; 0 when there was no search. */
+/** The share of searches (not of decisions) whose candidates' values were not all equal; 0 when there was no search. */
 export function unequalShare(stats: SearchStats): number {
   return stats.searches === 0 ? 0 : stats.unequalDecisions / stats.searches;
 }

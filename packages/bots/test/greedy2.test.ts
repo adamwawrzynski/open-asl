@@ -383,6 +383,12 @@ describe('greedy2 description and statistics (SRC-007, SRC-008)', () => {
     expect(d.describe().paramsHash).toBe(makeGreedy2Bot({}).describe().paramsHash);
   });
 
+  it('[SRC-008] an entry of the configuration that is undefined takes the default', () => {
+    expect(makeGreedy2Bot({ k: undefined }).describe().paramsHash).toBe(makeGreedy2Bot().describe().paramsHash);
+    expect(makeGreedy2Bot({ k: undefined, base: undefined }).describe().params['k']).toBe(3);
+    expect(makeGreedy2Bot({ k: 2, base: undefined }).describe().params['k']).toBe(2);
+  });
+
   it('[SRC-004] rejects a K that is not a whole number of at least 1, naming `k`', () => {
     for (const k of [0, -1, 1.5, NaN, Infinity]) expect(() => makeGreedy2Bot({ k })).toThrow(/\bk\b/);
   });
@@ -397,6 +403,7 @@ describe('greedy2 swallowed errors (SRC-007)', () => {
     expect(s.stats().swallowedErrors).toBe(1);
     expect(s.stats().searches).toBe(1);
     expect(s.stats().unequalDecisions).toBe(0);
+    expect(s.stats().lastError).toBe('boom');
   });
 
   it('[SRC-007] a value that is not a finite number is an error too, and an error on the second candidate falls back to the first', async () => {

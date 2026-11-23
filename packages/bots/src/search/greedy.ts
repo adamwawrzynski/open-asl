@@ -77,7 +77,11 @@ export function selectBest(values: readonly number[]): number {
 }
 
 export function makeGreedy2Bot(config: Partial<Greedy2Config> = {}, options: Greedy2Options = {}): Greedy2Bot {
-  const cfg: Greedy2Config = { ...DEFAULT_GREEDY2_CONFIG, ...config };
+  // An entry that is `undefined` takes the default, as if it were absent.
+  const cfg: Greedy2Config = {
+    k: config.k ?? DEFAULT_GREEDY2_CONFIG.k,
+    base: config.base ?? DEFAULT_GREEDY2_CONFIG.base,
+  };
   validateGreedy2Config(cfg);
   const params = mergeParams2(cfg.base);
   const k = cfg.k;
@@ -137,9 +141,10 @@ export function makeGreedy2Bot(config: Partial<Greedy2Config> = {}, options: Gre
             stats.searches++;
             if (values.some((v) => v !== values[0])) stats.unequalDecisions++;
             return candidates[selectBest(values)]!;
-          } catch {
+          } catch (error) {
             stats.searches++;
             stats.swallowedErrors++;
+            stats.lastError = error instanceof Error ? error.message : String(error);
             return chosen;
           } finally {
             stats.wallMs += now() - t0;
