@@ -156,7 +156,8 @@ export function simEngineFor(engine: Engine): Engine {
   return sim;
 }
 
-const playerTurnOf = (s: GameState): string => `${s.turn}|${s.attacker}`;
+/** The Player Turn of a state as a key: the `(turn, attacker)` pair. */
+export const playerTurnOf = (s: GameState): string => `${s.turn}|${s.attacker}`;
 
 /** Plays the rollout described by `spec` and returns the value and the final position. */
 export async function simulateRollout(spec: RolloutSpec, run: RunOptions = {}): Promise<RolloutResult> {

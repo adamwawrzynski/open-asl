@@ -25,3 +25,8 @@ const SEARCH_SET: ReadonlySet<string> = new Set(SEARCH_SCENARIOS);
 export function isSearchScenario(id: string): boolean {
   return SEARCH_SET.has(id);
 }
+
+/** `searchesIn(scenario)` of the application interface (SRC-009): true exactly for the 14 `SEARCH_SCENARIOS`, given a scenario or its id. */
+export function searchesIn(scenario: string | { id: string }): boolean {
+  return isSearchScenario(typeof scenario === 'string' ? scenario : scenario.id);
+}
