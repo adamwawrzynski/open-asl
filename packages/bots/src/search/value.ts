@@ -1,10 +1,11 @@
 /**
  * The learned state value of the search bots (R4: VAL-001, VAL-002, VAL-003). A logistic regression over a fixed feature
- * vector gives the probability that the attacker (the seat whose Player Turn it is) wins; the value is `2p - 1` for the
+ * vector gives the probability that the scenario attacker (a fixed seat, see `scenarioAttacker`) wins; the value is `2p - 1` for the
  * attacker and `1 - 2p` for the defender. Pure: no random numbers, no clock, no state kept between calls, the view and the
  * model are never mutated.
  */
 import { otherSide, squadEquivalentsLost, statics } from '@asl/rules';
+import type { ScenarioDef } from '@asl/rules';
 import type { Engine, GameState, SideId } from '@asl/engine';
 import { paramsHash, isRecord } from '../util';
 import { evaluationTerms, initialSquadEquivalents, sideQuantities, terminalValue } from './eval';
@@ -19,18 +20,34 @@ export const VALUE_FEATURE_NAMES: readonly string[] = Object.freeze([
 
 const NO_QUANTITIES: SideQuantities = { p: 0, l: 0, a: 0 };
 
-/** The attacker of a view: the seat whose Player Turn it is; `side` only when the view names no seat of its own. */
-const attackerOf = (view: GameState, side: SideId): SideId => (view.sides.includes(view.attacker) ? view.attacker : side);
+/**
+ * The fixed attacker of a scenario: the side of its first victory condition that names a side, else the first side to move
+ * (`firstSide`). It is the seat the R3 gate and the trainer label rows with, and it does not change from Player Turn to
+ * Player Turn (unlike `view.attacker`, the mover).
+ */
+export function scenarioAttacker(scenario: Pick<ScenarioDef, 'victory' | 'firstSide'>): SideId {
+  for (const v of scenario.victory) {
+    if ('side' in v && typeof v.side === 'string') return v.side;
+  }
+  return scenario.firstSide;
+}
+
+/** The attacker of a view: the scenario attacker; `side` only when that seat is not among the view's sides. */
+function attackerOf(view: GameState, scenario: Pick<ScenarioDef, 'victory' | 'firstSide'>, side: SideId): SideId {
+  const a = scenarioAttacker(scenario);
+  return view.sides.includes(a) ? a : side;
+}
 
 /**
- * The feature vector of `view` from the point of view of its attacker (`view.attacker`, the seat whose Player Turn it is),
- * whatever `side` is: `side` only stands in for the attacker when the view names none. The order is `VALUE_FEATURE_NAMES`.
+ * The feature vector of `view` from the point of view of the scenario attacker (`scenarioAttacker`, fixed for the whole game
+ * and not the mover `view.attacker`), whatever `side` is: `side` only stands in for it when that seat is not in the view.
+ * The order is `VALUE_FEATURE_NAMES`.
  */
 export function valueFeatures(view: GameState, side: SideId, engine: Engine): number[] {
-  const attacker = attackerOf(view, side);
-  const defender = otherSide(view, attacker);
   const env = engine.env(view);
   const { scenario } = statics(env);
+  const attacker = attackerOf(view, scenario, side);
+  const defender = otherSide(view, attacker);
 
   const { P, M, A } = evaluationTerms(view, attacker, engine);
   const att = sideQuantities(view, attacker, engine);
@@ -168,13 +185,14 @@ export function predictAttackerWin(features: readonly number[], model: ValueMode
 
 /**
  * Value of `view` for `side` in [-1, 1] (VAL-002): a finished game as in `evaluate` (+1 won, -1 lost, 0 a draw); otherwise,
- * with `p` the model's probability that the attacker wins, `2p - 1` for the attacker and `1 - 2p` for the defender. The
+ * with `p` the model's probability that the scenario attacker wins, `2p - 1` for the attacker and `1 - 2p` for the defender. The
  * value is computed once for the attacker and negated for the defender, so antisymmetry is exact.
  */
 export function evaluateLearned(view: GameState, side: SideId, engine: Engine, model: ValueModel): number {
   const done = terminalValue(view, side);
   if (done !== null) return done;
-  const attacker = attackerOf(view, side);
+  const attacker = attackerOf(view, statics(engine.env(view)).scenario, side);
   const v = 2 * predictAttackerWin(valueFeatures(view, side, engine), model) - 1;
-  return side === attacker ? v : -v;
+  const out = side === attacker ? v : -v;
+  return out === 0 ? 0 : out; // never -0
 }

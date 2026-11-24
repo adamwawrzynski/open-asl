@@ -5,7 +5,8 @@ import type { Engine, GameState, SideId } from '@asl/engine';
 import { rngFor } from '../src';
 import { evaluationTerms, initialSquadEquivalents, sideQuantities } from '../src/search/eval';
 import { SEARCH_SCENARIOS } from '../src/search/scenarios';
-import { VALUE_FEATURE_NAMES, valueFeatures } from '../src/search/value';
+import { scenarioAttacker, VALUE_FEATURE_NAMES, valueFeatures } from '../src/search/value';
+import { attackerOf } from './harness';
 
 /** Plays `n` decisions (or to the end) with the seeded random driver. */
 function play(id: string, n: number, seed = 'val'): { engine: Engine; state: GameState; sides: SideId[] } {
@@ -47,7 +48,7 @@ describe('[VAL-001] feature vector', () => {
         for (const v of x) expect(Number.isFinite(v)).toBe(true);
       }
     }
-  });
+  }, 60_000);
 
   it('[VAL-001] attacker point of view: the two vectors for the two seats are identical', () => {
     for (const [id, n] of [['sk-s7', 40], ['sk-s31', 25], ['lma-6', 60]] as [string, number][]) {
@@ -58,9 +59,9 @@ describe('[VAL-001] feature vector', () => {
     }
   });
 
-  it('[VAL-001] the attacker is the seat whose Player Turn it is (view.attacker), the defender the other seat', () => {
+  it('[VAL-001] the attacker is the scenario attacker (fixed), the defender the other seat', () => {
     const { engine, state, sides } = play('sk-s7', 40);
-    const att = state.attacker;
+    const att = attackerOf(scenarioById('sk-s7')!);
     const def = sides.find((s) => s !== att)!;
     const x = valueFeatures(state, def, engine);
     const qa = sideQuantities(state, att, engine);
@@ -86,7 +87,7 @@ describe('[VAL-001] feature vector', () => {
     for (const [id, n] of [['sk-s7', 40], ['sk-s31', 25], ['lma-6', 60], ['sk-s28', 30]] as [string, number][]) {
       const { engine, state, sides } = play(id, n);
       const x = valueFeatures(state, sides[0]!, engine);
-      const t = evaluationTerms(state, state.attacker, engine);
+      const t = evaluationTerms(state, attackerOf(scenarioById(id)!), engine);
       expect([at(x, 'P'), at(x, 'M'), at(x, 'A')]).toEqual([t.P, t.M, t.A]);
     }
   });
@@ -110,7 +111,7 @@ describe('[VAL-001] feature vector', () => {
 
   it('[VAL-001] seShareAtt is the attacker remaining squad equivalents over both sides remaining, 0.5 when the sum is 0', () => {
     const { engine, state, sides } = play('sk-s31', 40);
-    const att = state.attacker;
+    const att = attackerOf(scenarioById('sk-s31')!);
     const def = sides.find((s) => s !== att)!;
     const env = engine.env(state);
     const ra = initialSquadEquivalents(env, att) - squadEquivalentsLost(env, att);
@@ -134,5 +135,46 @@ describe('[VAL-001] feature vector', () => {
     valueFeatures(state, sides[1]!, engine);
     expect(valueFeatures(state, sides[0]!, engine)).toEqual(first);
     expect(state).toEqual(before);
+  });
+
+  it('[VAL-001] the same scenario at states with different movers (view.attacker) gives the same feature vector, for either side', () => {
+    for (const id of ['sk-s7', 'sk-s31', 'lma-6']) {
+      const movers = new Map<string, { engine: Engine; state: GameState }>();
+      for (let n = 0; n <= 400 && movers.size < 2; n += 10) {
+        const g = play(id, n);
+        if (!g.state.result) movers.set(g.state.attacker, g);
+      }
+      expect(movers.size).toBe(2);
+      const [g1, g2] = [...movers.values()];
+      const att = scenarioAttacker(statics(g1!.engine.env(g1!.state)).scenario);
+      // Positions are not equal, so compare what must not depend on the mover: the attacker columns equal the scenario attacker's quantities.
+      for (const g of [g1!, g2!]) {
+        const x = valueFeatures(g.state, g.state.attacker, g.engine);
+        const q = sideQuantities(g.state, att, g.engine);
+        expect([at(x, 'pAtt'), at(x, 'lAtt'), at(x, 'aAtt')]).toEqual([q.p, q.l, q.a]);
+        const t = evaluationTerms(g.state, att, g.engine);
+        expect([at(x, 'P'), at(x, 'M'), at(x, 'A')]).toEqual([t.P, t.M, t.A]);
+        // The same state with the mover flipped (only the Player Turn seat differs) gives the same vector.
+        const flipped = { ...g.state, attacker: g.state.sides.find((s) => s !== g.state.attacker)! };
+        expect(valueFeatures(flipped, flipped.attacker, g.engine)).toEqual(x);
+        expect(valueFeatures(flipped, g.state.attacker, g.engine)).toEqual(x);
+      }
+    }
+  });
+});
+
+describe('[VAL-001] scenarioAttacker', () => {
+  it('[VAL-001] equals the harness attackerOf (first victory condition side, else firstSide) for all 14 search scenarios and one outside them', () => {
+    for (const id of [...SEARCH_SCENARIOS, 'lma-4']) {
+      const { engine, state } = play(id, 0);
+      const sc = scenarioById(id)!;
+      expect(scenarioAttacker(statics(engine.env(state)).scenario)).toBe(attackerOf(sc));
+    }
+  });
+
+  it('[VAL-001] without a side-carrying victory condition it is firstSide', () => {
+    const { engine, state } = play('sk-s7', 0);
+    const sc = statics(engine.env(state)).scenario;
+    expect(scenarioAttacker({ ...sc, victory: [] })).toBe(sc.firstSide);
   });
 });

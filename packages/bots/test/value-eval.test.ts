@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { newGame, scenarioById } from '@asl/content';
-import { redactState } from '@asl/rules';
+import { redactState, statics } from '@asl/rules';
 import type { Engine, GameState, SideId } from '@asl/engine';
 import { rngFor } from '../src';
+import { attackerOf } from './harness';
 import { SEARCH_SCENARIOS } from '../src/search/scenarios';
-import { evaluateLearned, loadValueModel, predictAttackerWin, VALUE_FEATURE_NAMES, valueFeatures } from '../src/search/value';
+import { evaluateLearned, loadValueModel, scenarioAttacker, predictAttackerWin, VALUE_FEATURE_NAMES, valueFeatures } from '../src/search/value';
 import type { ValueModel } from '../src/search/value';
 import { modelJson } from './valueModelFixture';
 
@@ -50,7 +51,7 @@ describe('[VAL-002] learned evaluation', () => {
         const view = redactState(engine, state, a);
         const va = evaluateLearned(view, a, engine, model);
         const vb = evaluateLearned(view, b, engine, model);
-        expect(va).toBe(-vb);
+        expect(Object.is(va, -vb)).toBe(true);
         expect(Number.isFinite(va)).toBe(true);
         expect(Math.abs(va)).toBeLessThanOrEqual(1);
         if (va !== 0) nonZero++;
@@ -62,7 +63,7 @@ describe('[VAL-002] learned evaluation', () => {
   it('[VAL-002] the value is 2p - 1 for the attacker and 1 - 2p for the defender, p from predictAttackerWin on valueFeatures', () => {
     const model = busy();
     const { engine, state, sides } = play('sk-s31', 40);
-    const att = state.attacker;
+    const att = attackerOf(scenarioById('sk-s31')!);
     const def = sides.find((s) => s !== att)!;
     const p = predictAttackerWin(valueFeatures(state, att, engine), model);
     expect(p).toBeGreaterThan(0);
@@ -88,7 +89,7 @@ describe('[VAL-002] learned evaluation', () => {
   it('[VAL-002] probability to value: a model giving 0.75 values the attacker 0.5 and the defender -0.5', () => {
     const model = constant(Math.log(3));
     const { engine, state, sides } = play('sk-s7', 40);
-    const att = state.attacker;
+    const att = attackerOf(scenarioById('sk-s7')!);
     const def = sides.find((s) => s !== att)!;
     expect(predictAttackerWin(valueFeatures(state, att, engine), model)).toBeCloseTo(0.75, 12);
     expect(evaluateLearned(state, att, engine, model)).toBeCloseTo(0.5, 12);
@@ -103,12 +104,12 @@ describe('[VAL-002] learned evaluation', () => {
         expect(Number.isFinite(v)).toBe(true);
         expect(Math.abs(v)).toBeLessThanOrEqual(1);
       }
-      const p = predictAttackerWin(valueFeatures(state, state.attacker, engine), constant(bias));
+      const p = predictAttackerWin(valueFeatures(state, sides[0]!, engine), constant(bias));
       expect(p).toBeGreaterThanOrEqual(0);
       expect(p).toBeLessThanOrEqual(1);
     }
-    expect(evaluateLearned(state, state.attacker, engine, constant(1e6))).toBe(1);
-    expect(evaluateLearned(state, state.attacker, engine, constant(-1e6))).toBe(-1);
+    expect(evaluateLearned(state, attackerOf(scenarioById('sk-s7')!), engine, constant(1e6))).toBe(1);
+    expect(evaluateLearned(state, attackerOf(scenarioById('sk-s7')!), engine, constant(-1e6))).toBe(-1);
   });
 
   it('[VAL-002] predictAttackerWin is sigmoid(bias + sum w (x - mean) / scale)', () => {
@@ -159,5 +160,23 @@ describe('[VAL-002] learned evaluation', () => {
     const a = evaluateLearned(state, sides[0]!, engine, constant(1));
     const b = evaluateLearned(state, sides[0]!, engine, constant(-1));
     expect(a).not.toBe(b);
+  });
+
+  it('[VAL-002] the value for a seat does not depend on whose Player Turn it is: flipping view.attacker changes nothing', () => {
+    const model = busy();
+    for (const id of ['sk-s7', 'sk-s31', 'lma-6']) {
+      const { engine, state, sides } = play(id, 40);
+      const flipped = { ...state, attacker: state.sides.find((s) => s !== state.attacker)! };
+      for (const side of sides) expect(Object.is(evaluateLearned(flipped, side, engine, model), evaluateLearned(state, side, engine, model))).toBe(true);
+      // And the scenario attacker gets 2p - 1.
+      const att = scenarioAttacker(statics(engine.env(state)).scenario);
+      const p = predictAttackerWin(valueFeatures(state, att, engine), model);
+      expect(evaluateLearned(state, att, engine, model)).toBe(2 * p - 1);
+    }
+  });
+
+  it('[VAL-002] never returns -0: a probability of exactly 0.5 is +0 for both seats', () => {
+    const { engine, state, sides } = play('sk-s7', 40);
+    for (const side of sides) expect(Object.is(evaluateLearned(state, side, engine, constant(0)), 0)).toBe(true);
   });
 });
