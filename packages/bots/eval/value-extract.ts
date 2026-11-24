@@ -113,7 +113,6 @@ export function buildValueOutput(records: Iterable<GateRecord>, source: { dir: s
   let games = 0;
   let n = 0;
   for (const rec of records) {
-    if (limit > 0 && n >= limit) break;
     n++;
     const out = extractValueRows(rec);
     finished += out.finished;
@@ -121,6 +120,7 @@ export function buildValueOutput(records: Iterable<GateRecord>, source: { dir: s
     else if (out.skipped !== null) skipped[out.skipped] = (skipped[out.skipped] ?? 0) + 1;
     else games++;
     for (const r of out.rows) rows.push(r);
+    if (limit > 0 && n >= limit) break;
   }
   const clusters = new Set(rows.map((r) => `${r.scenario}\u0000${r.baseSeed}`)).size;
   return { featureNames: [...VALUE_FEATURE_NAMES], rows, excluded: { noWinner, finished, skipped }, games, clusters, source };
