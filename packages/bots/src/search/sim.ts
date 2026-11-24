@@ -1,6 +1,6 @@
 /**
  * The rollout simulator of the search bots (SRC-002, SRC-003, SRC-006, SRC-009): from a redacted view and a seat it plays
- * truncated Heuristic 2 against Heuristic 2 and values the position it reaches with `evaluate` (EVL-001).
+ * truncated Heuristic 2 against Heuristic 2 and values the position it reaches with `evaluate` (EVL-001), or with the `valueFn` of the spec (the learned value of VAL-006).
  *
  * Shape of a rollout. Player Turns are counted as the engine does: the `(turn, attacker)` pair of the state is the
  * Player Turn (`attacker` is the side whose Player Turn it is), and a rollout is cut at the FIRST state of the next
@@ -122,6 +122,8 @@ export interface RolloutSpec {
   rolloutIndex: number;
   /** Cap on the engine actions of the rollout; default 5000. */
   maxActions?: number;
+  /** The valuation of the position the rollout stops at, for the seat; default `evaluate` (EVL-001). The learned value (VAL-006) is given here. */
+  valueFn?: (view: GameState, side: SideId, engine: Engine) => number;
 }
 
 export interface RunOptions extends SliceOptions {
@@ -134,7 +136,7 @@ export interface RunOptions extends SliceOptions {
 export type RolloutTruncation = 'maxActions' | 'noDecision' | 'noLegalActions';
 
 export interface RolloutResult {
-  /** `evaluate(final, seat)`. */
+  /** `evaluate(final, seat)`, or the `valueFn` of the spec. */
   value: number;
   /** The position the rollout stopped at. */
   final: GameState;
@@ -238,7 +240,7 @@ export async function simulateRollout(spec: RolloutSpec, run: RunOptions = {}): 
       stats.rollouts++;
       if (truncated) stats.truncated++;
     }
-    return { value: evaluate(state, seat, engine), final: state, truncated };
+    return { value: (spec.valueFn ?? evaluate)(state, seat, engine), final: state, truncated };
   } finally {
     if (stats) stats.wallMs += slicer.now() - startedAt;
   }
