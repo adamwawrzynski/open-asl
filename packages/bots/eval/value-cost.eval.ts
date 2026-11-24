@@ -13,7 +13,7 @@
  *   COST_OUT      the samples JSON                                                     [required]
  *   PER_SCENARIO  positions per scenario, spread evenly over the available ones        [40]
  *   CALLS         timed calls per position and kind (the rollout is timed once)        [5]
- *   WARMUP        untimed calls per kind, once at the start of the run                 [5]
+ *   WARMUP        untimed calls per kind, on the first position of each scenario, before its timed calls   [5]
  * A scenario without any position, or a kind that throws, fails the run.
  */
 import { execFileSync } from 'node:child_process';
@@ -40,7 +40,11 @@ const WARMUP = parseCount('WARMUP', process.env.WARMUP, 5, 0);
 it('times the value and the rollout on positions of the recorded games', async () => {
   const model = loadValueModel(JSON.parse(readFileSync(MODEL, 'utf8')));
   const enginePin = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-  const { positions, found } = collectCostPositions(() => readRecordsListing(DIR, []), PER_SCENARIO);
+  const files: string[] = []; // records() is called twice; the list is reset each time, so it ends as the files of one full read
+  const { positions, found, source } = collectCostPositions(() => {
+    files.length = 0;
+    return readRecordsListing(DIR, files);
+  }, PER_SCENARIO);
   console.log(`positions found: ${JSON.stringify(found)}`);
   const empty = COST_SCENARIOS.filter((id) => positions[id]!.length === 0);
   if (empty.length > 0) throw new Error(`no position found in ${empty.join(', ')} (records in ${DIR})`);
@@ -55,6 +59,7 @@ it('times the value and the rollout on positions of the recorded games', async (
     loadavgBefore,
     loadavgAfter,
     config: { perScenario: PER_SCENARIO, calls: CALLS, warmup: WARMUP },
+    source: { dir: DIR, files: [...files], games: source.games, seedPrefixes: source.seedPrefixes },
     positions: Object.fromEntries(COST_SCENARIOS.map((id) => [id, positions[id]!.length])),
     samples,
   });

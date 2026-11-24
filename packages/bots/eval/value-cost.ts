@@ -10,6 +10,7 @@
  * only at the first decision of its own Player Turns (VEX-004 plays the attacker seat).
  */
 import { scenarioById } from '@asl/content';
+import { MIRROR } from '@asl/engine';
 import type { Engine, GameState, SideId } from '@asl/engine';
 import { redactState } from '@asl/rules';
 import type { BotInit } from '../src/types';
@@ -96,6 +97,15 @@ export interface CostPositions {
   positions: Record<string, CostPosition[]>;
   /** The number of positions available per scenario (not capped). */
   found: Record<string, number>;
+  /** The games that contributed at least one chosen position (replay verified), and the sorted distinct prefixes of their seeds. */
+  source: { games: number; seedPrefixes: string[] };
+}
+
+/** The text of a record's seed before its first `-` (the whole seed without one), a mirror suffix ignored: `r4trn-12` is `r4trn`. */
+export function seedPrefix(seed: string): string {
+  const base = seed.endsWith(MIRROR) ? seed.slice(0, -MIRROR.length) : seed;
+  const dash = base.indexOf('-');
+  return dash < 0 ? base : base.slice(0, dash);
 }
 
 const usable = (rec: GateRecord): boolean =>
@@ -147,6 +157,8 @@ export function collectCostPositions(records: () => Iterable<GateRecord>, perSce
   }
 
   const positions: Record<string, CostPosition[]> = Object.fromEntries(COST_SCENARIOS.map((id) => [id, [] as CostPosition[]]));
+  let games = 0;
+  const prefixes = new Set<string>();
   const offsets = new Map<string, number>(); // scenario -> positions of the records walked so far
   const slots = new Map<string, number>(); // scenario -> usable records walked so far
   for (const rec of records()) {
@@ -162,7 +174,11 @@ export function collectCostPositions(records: () => Iterable<GateRecord>, perSce
     let any = false;
     for (let k = 0; k < n && !any; k++) any = choose.has(offset + k);
     if (!any) continue;
+    games++;
+    prefixes.add(seedPrefix(rec.seed));
     const scenario = scenarioById(id)!;
+    // The match seed of the rollouts is the one the arena plays the game on (`gameSeed`: the mirrored variant has the suffix).
+    const matchSeed = rec.mirror ? rec.seed + MIRROR : rec.seed;
     replayPositions(rec, (k, { engine, state, attacker, turn }) => {
       if (!choose.has(offset + k)) return;
       positions[id]!.push({
@@ -172,11 +188,11 @@ export function collectCostPositions(records: () => Iterable<GateRecord>, perSce
         attacker,
         engine,
         view: redactState(engine, state, attacker),
-        init: { scenario, side: attacker, engine, seed: rec.seed },
+        init: { scenario, side: attacker, engine, seed: matchSeed },
       });
     });
   }
-  return { positions, found };
+  return { positions, found, source: { games, seedPrefixes: [...prefixes].sort() } };
 }
 
 /** A timed kind: `run` is ONE call at a position; `calls` timed calls per position. */
@@ -210,26 +226,25 @@ export type KindSamples = Record<CostKey, number[]>;
 
 /**
  * Times every kind at every position of every scenario, scenario by scenario, position by position, kinds in the order given.
- * Each kind is first warmed up with `warmup` untimed calls on the very first position, once for the whole run. A kind that
+ * Before the timed calls of each scenario, each kind is warmed up with `warmup` untimed calls on that scenario's first position. A kind that
  * throws, in the warmup or timed, fails the run with an error naming the kind, the scenario and the position.
  */
 export async function sampleCosts<P>(positions: Record<string, P[]>, kinds: readonly CostKind<P>[], warmup: number, clock: Clock): Promise<Record<string, KindSamples>> {
-  const first = Object.entries(positions).find(([, list]) => list.length > 0);
   const fail = (kind: CostKind<P>, scenario: string, index: number, error: unknown): never => {
     throw new Error(`value-cost: kind "${kind.key}" threw at ${scenario} position ${index}: ${error instanceof Error ? error.message : String(error)}`);
   };
-  if (first) {
-    for (const kind of kinds) {
-      try {
-        await timeCallsAsync(() => kind.run(first[1][0]!), 0, warmup, clock);
-      } catch (error) {
-        fail(kind, first[0], 0, error);
-      }
-    }
-  }
   const out: Record<string, KindSamples> = {};
   for (const [scenario, list] of Object.entries(positions)) {
     const samples = Object.fromEntries(COST_KEYS.map((k) => [k, [] as number[]])) as KindSamples;
+    if (list.length > 0) {
+      for (const kind of kinds) {
+        try {
+          await timeCallsAsync(() => kind.run(list[0]!), 0, warmup, clock);
+        } catch (error) {
+          fail(kind, scenario, 0, error);
+        }
+      }
+    }
     for (let i = 0; i < list.length; i++) {
       for (const kind of kinds) {
         try {
@@ -252,6 +267,8 @@ export interface CostOutput {
   loadavgBefore: number[];
   loadavgAfter: number[];
   config: { perScenario: number; calls: number; warmup: number };
+  /** Where the positions come from: the records directory, the files actually read, the games that gave a position, their seed prefixes. */
+  source: { dir: string; files: string[]; games: number; seedPrefixes: string[] };
   /** Positions timed per scenario. */
   positions: Record<string, number>;
   samples: Record<string, KindSamples>;
@@ -266,6 +283,7 @@ export function buildCostOutput(parts: Omit<CostOutput, 'schema'>): CostOutput {
     loadavgBefore: [...parts.loadavgBefore],
     loadavgAfter: [...parts.loadavgAfter],
     config: { perScenario: parts.config.perScenario, calls: parts.config.calls, warmup: parts.config.warmup },
+    source: { dir: parts.source.dir, files: [...parts.source.files], games: parts.source.games, seedPrefixes: [...parts.source.seedPrefixes] },
     positions: { ...parts.positions },
     samples: parts.samples,
   };

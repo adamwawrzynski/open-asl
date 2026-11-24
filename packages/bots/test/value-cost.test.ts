@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { newGame, scenarioById } from '@asl/content';
-import { hashValue } from '@asl/engine';
+import { MIRROR, hashValue } from '@asl/engine';
 import type { Action, Engine, GameState } from '@asl/engine';
 import { rngFor } from '../src';
 import { loadValueModel } from '../src/search/value';
@@ -121,15 +121,17 @@ describe('[VEX-003] the sampler over fake kinds', () => {
       },
     }));
 
-  it('[VEX-003] every kind sees the same positions in the same order, `calls` times each; the warmup is on the first position, once', async () => {
+  it('[VEX-003] every kind sees the same positions in the same order, `calls` times each; the warmup is untimed, on the first position of EACH scenario, before its timed calls', async () => {
     const seen: Record<string, string[]> = {};
-    const { clock } = triangularClock();
+    const { clock, reads } = triangularClock();
     const out = await sampleCosts(positions, fakeKinds(seen), 2, clock);
-    const timedOrder = (key: string, calls: number): string[] => ['a0', 'a1', 'a2', 'b0', 'b1'].flatMap((id) => Array<string>(calls).fill(id));
+    const timed = (ids: string[], calls: number): string[] => ids.flatMap((id) => Array<string>(calls).fill(id));
     for (const key of COST_KEYS) {
       const calls = key === 'rollout' ? 1 : 3;
-      expect(seen[key]).toEqual(['a0', 'a0', ...timedOrder(key, calls)]); // two warmup calls on the first position, then the timed ones
+      expect(seen[key]).toEqual(['a0', 'a0', ...timed(['a0', 'a1', 'a2'], calls), 'b0', 'b0', ...timed(['b0', 'b1'], calls)]);
     }
+    // the clock is read twice per timed call and never for a warmup call: 5 positions x (3 + 3 + 3 + 1) calls
+    expect(reads()).toBe(2 * 5 * 10);
     expect(out['a']!.evaluate).toHaveLength(9);
     expect(out['b']!.learned).toHaveLength(6);
     expect(out['a']!.rollout).toHaveLength(3);
@@ -159,10 +161,13 @@ describe('[VEX-003] the output object', () => {
       loadavgBefore: [1, 2, 3],
       loadavgAfter: [4, 5, 6],
       config: { perScenario: 40, calls: 5, warmup: 5 },
+      source: { dir: 'd', files: ['games-0001.jsonl.gz'], games: 3, seedPrefixes: ['r4trn'] },
       positions: { x: 1 },
       samples,
     });
-    expect(Object.keys(out)).toEqual(['schema', 'enginePin', 'modelHash', 'loadavgBefore', 'loadavgAfter', 'config', 'positions', 'samples']);
+    expect(Object.keys(out)).toEqual(['schema', 'enginePin', 'modelHash', 'loadavgBefore', 'loadavgAfter', 'config', 'source', 'positions', 'samples']);
+    expect(out.source).toEqual({ dir: 'd', files: ['games-0001.jsonl.gz'], games: 3, seedPrefixes: ['r4trn'] });
+    expect(Object.keys(out.source)).toEqual(['dir', 'files', 'games', 'seedPrefixes']);
     expect(out.schema).toBe(1);
     expect(Object.keys(out.config)).toEqual(['perScenario', 'calls', 'warmup']);
     expect(JSON.parse(JSON.stringify(out))).toEqual(out);
@@ -177,7 +182,8 @@ describe('[VEX-003] the output object', () => {
 /** Plays a game with a seeded random driver to its end (or `cap` decisions): the record as the arena writes it, the bots are labels. */
 function recordOf(id: string, seed: string, over: Partial<GateRecord> = {}): GateRecord {
   const sc = scenarioById(id)!;
-  const { engine, state: s0 } = newGame(sc, seed, { los: 'grid' });
+  const mirror = over.mirror ?? false;
+  const { engine, state: s0 } = newGame(sc, mirror ? seed + MIRROR : seed, { los: 'grid' });
   const rand = rngFor(seed, 'driver', 'random');
   const actions: Action[] = [];
   let state: GameState = s0;
@@ -191,10 +197,10 @@ function recordOf(id: string, seed: string, over: Partial<GateRecord> = {}): Gat
   }
   const sides = sc.sides.map((s) => s.side);
   return {
-    key: `key-${id}-${seed}`,
+    key: `key-${id}-${seed}${mirror ? '-m' : ''}`,
     scenarioId: id,
     seed,
-    mirror: false,
+    mirror,
     los: 'grid',
     bots: { [sides[0]!]: { id: 'heuristic' }, [sides[1]!]: { id: 'heuristic2' } },
     actions,
@@ -229,6 +235,31 @@ describe('[VEX-003] a real tiny replay', () => {
     const two = collectCostPositions(() => [rec], 2);
     expect(two.found['sk-s7']).toBe(all.found['sk-s7']); // the number found does not depend on the cap
     expect(two.positions['sk-s7']!.map((p) => p.turn)).toEqual(spreadIndices(turns.length, 2).map((i) => turns[i]!));
+  });
+
+  it('[VEX-003] the rollout match seed follows the arena convention: the record seed, with the mirror suffix for a mirrored record', () => {
+    const plain = collectCostPositions(() => [rec], 1000).positions['sk-s7']!;
+    expect(plain.every((p) => p.init.seed === 'cost-e2e')).toBe(true);
+    const mirrored = recordOf('sk-s7', 'cost-mir', { mirror: true });
+    expect(mirrored.result?.winner).toBeTruthy();
+    const ps = collectCostPositions(() => [mirrored], 1000).positions['sk-s7']!;
+    expect(ps.length).toBeGreaterThan(0);
+    expect(ps.every((p) => p.init.seed === 'cost-mir' + MIRROR)).toBe(true);
+  });
+
+  it('[VEX-003] the source: verified games that contributed a position, and the sorted distinct seed prefixes (mirror suffix ignored)', () => {
+    const a = recordOf('sk-s7', 'r4trn-1');
+    const b = recordOf('sk-s7', 'r4trn-2', { mirror: true });
+    const c = recordOf('sk-s7', 'gate-3');
+    const bad: GateRecord = { ...recordOf('sk-s7', 'zzz-9'), checkpoints: [{ seq: 1, hash: 'deadbeef' }] };
+    const out = collectCostPositions(() => [a, b, c, bad], 1000);
+    expect(out.source.games).toBe(3);
+    expect(out.source.seedPrefixes).toEqual(['gate', 'r4trn']);
+    // a game that gives no chosen position is not counted: one position wanted, the first game holds it
+    const one = collectCostPositions(() => [a, b, c], 1);
+    expect(one.source.games).toBe(1);
+    expect(one.source.seedPrefixes).toEqual(['r4trn']);
+    expect(collectCostPositions(() => [], 5).source).toEqual({ games: 0, seedPrefixes: [] });
   });
 
   it('[VEX-003] the other scenarios and unusable records give no positions; all five scenarios are keyed', () => {
