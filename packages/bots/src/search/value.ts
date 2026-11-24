@@ -6,6 +6,7 @@
  */
 import { otherSide, squadEquivalentsLost, statics } from '@asl/rules';
 import type { Engine, GameState, SideId } from '@asl/engine';
+import { paramsHash, isRecord } from '../util';
 import { evaluationTerms, initialSquadEquivalents, sideQuantities } from './eval';
 import type { SideQuantities } from './eval';
 import { SEARCH_SCENARIOS } from './scenarios';
@@ -44,4 +45,103 @@ export function valueFeatures(view: GameState, side: SideId, engine: Engine): nu
     P, M, A, att.p, att.l, att.a, def.p, def.l, def.a, turnFrac, seShareAtt,
     ...SEARCH_SCENARIOS.map((id) => (scenario.id === id ? 1 : 0)),
   ];
+}
+
+/** Where a model came from (VAL-003). */
+export interface ValueModelProvenance {
+  dataHash: string;
+  seedPrefix: string;
+  games: number;
+  rows: number;
+  lambda: number;
+  trainerCommit: string;
+  enginePin: string;
+}
+
+/** A loaded model: the document of VAL-003, frozen, with its hash. */
+export interface ValueModel {
+  readonly schema: 1;
+  readonly featureNames: readonly string[];
+  /** Standardisation: `(x - mean) / scale` per feature; a scale is finite and never 0. */
+  readonly mean: readonly number[];
+  readonly scale: readonly number[];
+  readonly weights: readonly number[];
+  readonly bias: number;
+  readonly provenance: Readonly<ValueModelProvenance>;
+  /** `paramsHash` of the canonical JSON of the document (keys sorted, so key order never changes it). */
+  readonly hash: string;
+}
+
+const PROVENANCE_STRINGS = ['dataHash', 'seedPrefix', 'trainerCommit', 'enginePin'] as const;
+const PROVENANCE_NUMBERS = ['games', 'rows', 'lambda'] as const;
+
+function numberArray(doc: Record<string, unknown>, key: 'mean' | 'scale' | 'weights'): number[] {
+  const v = doc[key];
+  const n = VALUE_FEATURE_NAMES.length;
+  if (!Array.isArray(v)) throw new Error(`value model: ${key} must be an array of ${n} numbers`);
+  if (v.length !== n) throw new Error(`value model: ${key} has ${v.length} entries, expected ${n}`);
+  v.forEach((x, i) => {
+    if (typeof x !== 'number' || !Number.isFinite(x)) throw new Error(`value model: ${key}[${i}] is not a finite number`);
+    if (key === 'scale' && x === 0) throw new Error(`value model: scale[${i}] is 0 (the trainer stores a scale of 0 as 1)`);
+  });
+  return [...(v as number[])];
+}
+
+/**
+ * Validates a model document (VAL-003) and returns it frozen, with its hash. Throws a descriptive error when the schema is
+ * not 1, the feature names differ from `VALUE_FEATURE_NAMES` in content or order (the first differing feature is named), an
+ * array has the wrong length, a number is not finite (or a scale is 0) or the provenance lacks a key or has a wrong type.
+ */
+export function loadValueModel(json: unknown): ValueModel {
+  if (!isRecord(json)) throw new Error('value model: the model must be a JSON object');
+  if (json['schema'] !== 1) throw new Error(`value model: unknown schema ${JSON.stringify(json['schema'])}, only 1 is supported`);
+
+  const names = json['featureNames'];
+  if (!Array.isArray(names)) throw new Error('value model: featureNames must be an array of names');
+  const n = Math.max(names.length, VALUE_FEATURE_NAMES.length);
+  for (let i = 0; i < n; i++) {
+    if (names[i] !== VALUE_FEATURE_NAMES[i]) {
+      throw new Error(
+        `value model: feature ${i} is ${names[i] === undefined ? 'missing' : `'${String(names[i])}'`}, expected ${VALUE_FEATURE_NAMES[i] === undefined ? 'no feature' : `'${VALUE_FEATURE_NAMES[i]}'`}`,
+      );
+    }
+  }
+
+  const mean = numberArray(json, 'mean');
+  const scale = numberArray(json, 'scale');
+  const weights = numberArray(json, 'weights');
+  const bias = json['bias'];
+  if (typeof bias !== 'number' || !Number.isFinite(bias)) throw new Error('value model: bias is not a finite number');
+
+  const prov = json['provenance'];
+  if (!isRecord(prov)) throw new Error('value model: provenance must be an object');
+  for (const k of PROVENANCE_STRINGS) {
+    if (typeof prov[k] !== 'string') throw new Error(`value model: provenance.${k} must be a string`);
+  }
+  for (const k of PROVENANCE_NUMBERS) {
+    const v = prov[k];
+    if (typeof v !== 'number' || !Number.isFinite(v)) throw new Error(`value model: provenance.${k} must be a finite number`);
+  }
+  const provenance: ValueModelProvenance = {
+    dataHash: prov['dataHash'] as string,
+    seedPrefix: prov['seedPrefix'] as string,
+    games: prov['games'] as number,
+    rows: prov['rows'] as number,
+    lambda: prov['lambda'] as number,
+    trainerCommit: prov['trainerCommit'] as string,
+    enginePin: prov['enginePin'] as string,
+  };
+
+  const doc = { schema: 1 as const, featureNames: [...VALUE_FEATURE_NAMES], mean, scale, weights, bias, provenance };
+  const hash = paramsHash(doc);
+  return Object.freeze({
+    schema: 1 as const,
+    featureNames: Object.freeze(doc.featureNames),
+    mean: Object.freeze(mean),
+    scale: Object.freeze(scale),
+    weights: Object.freeze(weights),
+    bias,
+    provenance: Object.freeze(provenance),
+    hash,
+  });
 }
