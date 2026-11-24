@@ -2,7 +2,14 @@ import { heuristicBot } from './heuristic';
 import { heuristic2Bot, heuristic2LegacyBot, heuristic2TunedWipBot, heuristic2DefenderWipABot, heuristic2DefenderWipBBot, heuristic2PlayFixesBot } from './heuristic2';
 import { passBot } from './pass';
 import { randomBot } from './random';
+import { makeMcts2Bot } from './search/mcts';
 import type { BotRuntime } from './types';
+
+/**
+ * `mcts2`, delivered (SEA-006): its default `sims` is the primary budget that passed validation (SEA-004). The factory fixes the
+ * id; only the name is replaced, by a picker-friendly one.
+ */
+const mcts2Bot: BotRuntime = { ...makeMcts2Bot(), name: 'Search (mcts2)' };
 
 /** Bots by the id a match stores. Built-in bots are listed here; remote ones join and leave via `registerBot`. */
 export const BOTS: Record<string, BotRuntime> = {
@@ -14,6 +21,7 @@ export const BOTS: Record<string, BotRuntime> = {
   'heuristic2-d1': heuristic2DefenderWipABot,
   'heuristic2-d2': heuristic2DefenderWipBBot,
   'heuristic2-f1': heuristic2PlayFixesBot,
+  mcts2: mcts2Bot,
   'heuristic2-v20': heuristic2LegacyBot,
 };
 

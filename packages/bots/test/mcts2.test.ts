@@ -208,8 +208,8 @@ describe('mcts2 search per own Player Turn (SRC-005, SRC-002)', () => {
     expect(rec.capped).toBe(false);
     expect(own.turns.size).toBeGreaterThanOrEqual(4);
     expect(stats.searches).toBe(own.turns.size); // at most one per own Player Turn, and every own Player Turn has one
-    // SRC-002: exactly `sims` (32) rollouts per search.
-    expect(stats.rollouts).toBe(32 * stats.searches);
+    // SRC-002: exactly `sims` (the default, 16) rollouts per search.
+    expect(stats.rollouts).toBe(16 * stats.searches);
     expect(rollouts.length).toBe(stats.rollouts);
     expect(Object.values(stats.presetCounts).reduce((a, b) => a + b, 0)).toBe(stats.searches);
     expect(stats.swallowedErrors).toBe(0);
@@ -445,7 +445,7 @@ describe('mcts2 description and statistics (SRC-007)', () => {
     expect(hash({ sims: 8 })).not.toBe(hash({ sims: 16 }));
     expect(hash({ presets: ['default', { wKill: 2 }] })).not.toBe(reference);
     expect(hash({ presets: ['default', { wKill: 2 }] })).not.toBe(hash({ presets: ['default', { wKill: 3 }] }));
-    expect(hash({ depthTurns: 2, sims: 32 })).not.toBe(reference);
+    expect(hash({ depthTurns: 2, sims: 16 })).not.toBe(reference);
     expect(hash({ opponentTurns: 2 })).not.toBe(reference);
     expect(hash({ exploration: 1 })).not.toBe(reference);
     expect(hash({ base: { wFire: 1.5 } })).not.toBe(reference);
@@ -563,8 +563,8 @@ describe('mcts2 description and statistics (SRC-007)', () => {
 });
 
 describe('mcts2 default configuration (SRC-008)', () => {
-  it('[SRC-008] the default configuration is one constant: sims 32, default and allin, depth 1, one opponent turn, sqrt(2)', () => {
-    expect(DEFAULT_MCTS2_CONFIG).toEqual({ sims: 32, presets: ['default', 'allin'], depthTurns: 1, opponentTurns: 1, exploration: Math.SQRT2, base: {} });
+  it('[SRC-008] the default configuration is one constant: sims 16 (the validated primary budget, SEA-006), default and allin, depth 1, one opponent turn, sqrt(2)', () => {
+    expect(DEFAULT_MCTS2_CONFIG).toEqual({ sims: 16, presets: ['default', 'allin'], depthTurns: 1, opponentTurns: 1, exploration: Math.SQRT2, base: {} });
     expect(Object.isFrozen(DEFAULT_MCTS2_CONFIG)).toBe(true);
     expect(Object.isFrozen(DEFAULT_MCTS2_CONFIG.presets)).toBe(true);
   });
@@ -574,7 +574,7 @@ describe('mcts2 default configuration (SRC-008)', () => {
     const d = bot.describe();
     expect(bot.id).toBe('mcts2');
     expect(d.params).toMatchObject({
-      sims: 32,
+      sims: 16,
       depthTurns: 1,
       opponentTurns: 1,
       exploration: Math.SQRT2,
@@ -591,8 +591,8 @@ describe('mcts2 default configuration (SRC-008)', () => {
   it('[SRC-008] describe returns a copy: changing it changes neither the bot nor the default', () => {
     const bot = makeMcts2Bot();
     (bot.describe().params as { sims: number }).sims = 1;
-    expect(bot.describe().params.sims).toBe(32);
-    expect(DEFAULT_MCTS2_CONFIG.sims).toBe(32);
+    expect(bot.describe().params.sims).toBe(16);
+    expect(DEFAULT_MCTS2_CONFIG.sims).toBe(16);
   });
 });
 
@@ -607,7 +607,8 @@ describe('mcts2 application interface (SRC-009)', () => {
     const bot: import('../src').Mcts2Bot = index.makeMcts2Bot({ sims: 8 });
     const stats: import('../src').SearchStats = (await bot.start({ scenario: sk7, side: attacker, engine: (await position(attacker, 2)).init.engine, seed: 'x' })).stats();
     expect(stats.searches).toBe(0);
-    expect(Object.keys(index.BOTS)).not.toContain('mcts2');
+    // SEA-006: delivered, registered after R3 acceptance (the identity is covered by mcts2-registry.test.ts).
+    expect(Object.keys(index.BOTS)).toContain('mcts2');
     expect(Object.keys(index.BOTS)).not.toContain('greedy2');
   });
 

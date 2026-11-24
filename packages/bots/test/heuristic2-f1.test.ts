@@ -24,8 +24,8 @@ describe('[FIX-009] heuristic2-f1, the validated play-fix candidate, in the pick
     expect(BOT_CHOICES.find((b) => b.id === 'heuristic2-f1')).toEqual({ id: 'heuristic2-f1', name: 'Heuristic 2.4 (play fixes)' });
   });
 
-  it('[FIX-009] is listed after heuristic2-d2 and before heuristic2-v20', () => {
-    const order = ['random', 'pass', 'heuristic', 'heuristic2', 'heuristic2-t0', 'heuristic2-d1', 'heuristic2-d2', 'heuristic2-f1', 'heuristic2-v20'];
+  it('[FIX-009] is listed after heuristic2-d2 and before heuristic2-v20 (mcts2 sits between f1 and v20, SEA-006)', () => {
+    const order = ['random', 'pass', 'heuristic', 'heuristic2', 'heuristic2-t0', 'heuristic2-d1', 'heuristic2-d2', 'heuristic2-f1', 'mcts2', 'heuristic2-v20'];
     expect(Object.keys(BOTS)).toEqual(order);
     expect(BOT_CHOICES.map((b) => b.id)).toEqual(order);
   });

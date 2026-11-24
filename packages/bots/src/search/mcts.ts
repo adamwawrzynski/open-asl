@@ -71,9 +71,9 @@ export const BUILTIN_PRESETS: Readonly<Record<'default' | 'allin', Readonly<Part
   allin: Object.freeze({ wPathExposure: 0, pStopThreat: 1e9, pAllInTurns: 99, pManeuverSurplus: 99, wVetoRisk: 0, wLossRatio: 0 }),
 });
 
-/** The default configuration (SRC-008); a bot built without a configuration uses it. `sims` stays 32 until delivery (SEA-006). */
+/** The default configuration (SRC-008); a bot built without a configuration uses it. `sims` is 16, the primary budget that passed validation (SEA-004), set at delivery (SEA-006). */
 export const DEFAULT_MCTS2_CONFIG: Readonly<Mcts2Config> = Object.freeze({
-  sims: 32,
+  sims: 16,
   presets: Object.freeze(['default', 'allin'] as const),
   depthTurns: 1,
   opponentTurns: 1,
