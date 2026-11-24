@@ -20,3 +20,6 @@ export { makeGreedy2Bot, DEFAULT_GREEDY2_CONFIG } from './search/greedy';
 export type { Greedy2Bot, Greedy2Config, Greedy2Options } from './search/greedy';
 export { searchesIn } from './search/scenarios';
 export type { SearchSession, SearchStats } from './search/stats';
+// Learned state value (R4): the feature vector, the model loader and the learned evaluation.
+export { VALUE_FEATURE_NAMES, valueFeatures, loadValueModel, predictAttackerWin, evaluateLearned } from './search/value';
+export type { ValueModel, ValueModelProvenance } from './search/value';

@@ -7,7 +7,7 @@
 import { otherSide, squadEquivalentsLost, statics } from '@asl/rules';
 import type { Engine, GameState, SideId } from '@asl/engine';
 import { paramsHash, isRecord } from '../util';
-import { evaluationTerms, initialSquadEquivalents, sideQuantities } from './eval';
+import { evaluationTerms, initialSquadEquivalents, sideQuantities, terminalValue } from './eval';
 import type { SideQuantities } from './eval';
 import { SEARCH_SCENARIOS } from './scenarios';
 
@@ -19,12 +19,15 @@ export const VALUE_FEATURE_NAMES: readonly string[] = Object.freeze([
 
 const NO_QUANTITIES: SideQuantities = { p: 0, l: 0, a: 0 };
 
+/** The attacker of a view: the seat whose Player Turn it is; `side` only when the view names no seat of its own. */
+const attackerOf = (view: GameState, side: SideId): SideId => (view.sides.includes(view.attacker) ? view.attacker : side);
+
 /**
  * The feature vector of `view` from the point of view of its attacker (`view.attacker`, the seat whose Player Turn it is),
  * whatever `side` is: `side` only stands in for the attacker when the view names none. The order is `VALUE_FEATURE_NAMES`.
  */
 export function valueFeatures(view: GameState, side: SideId, engine: Engine): number[] {
-  const attacker = view.sides.includes(view.attacker) ? view.attacker : side;
+  const attacker = attackerOf(view, side);
   const defender = otherSide(view, attacker);
   const env = engine.env(view);
   const { scenario } = statics(env);
@@ -144,4 +147,34 @@ export function loadValueModel(json: unknown): ValueModel {
     provenance: Object.freeze(provenance),
     hash,
   });
+}
+
+/** The logistic function without overflow: exact 0 and 1 at the extremes, never NaN for a non-NaN `z`. */
+function sigmoid(z: number): number {
+  if (z >= 0) return 1 / (1 + Math.exp(-z));
+  const e = Math.exp(z);
+  return e / (1 + e);
+}
+
+/** The probability in [0, 1] that the attacker wins, given the feature vector (`VALUE_FEATURE_NAMES` order) and a model. */
+export function predictAttackerWin(features: readonly number[], model: ValueModel): number {
+  const n = model.weights.length;
+  if (features.length !== n) throw new Error(`value model: ${features.length} features given, expected ${n}`);
+  let z = model.bias;
+  for (let i = 0; i < n; i++) z += (model.weights[i]! * (features[i]! - model.mean[i]!)) / model.scale[i]!;
+  if (Number.isNaN(z)) throw new Error('value model: the logit is NaN');
+  return sigmoid(z);
+}
+
+/**
+ * Value of `view` for `side` in [-1, 1] (VAL-002): a finished game as in `evaluate` (+1 won, -1 lost, 0 a draw); otherwise,
+ * with `p` the model's probability that the attacker wins, `2p - 1` for the attacker and `1 - 2p` for the defender. The
+ * value is computed once for the attacker and negated for the defender, so antisymmetry is exact.
+ */
+export function evaluateLearned(view: GameState, side: SideId, engine: Engine, model: ValueModel): number {
+  const done = terminalValue(view, side);
+  if (done !== null) return done;
+  const attacker = attackerOf(view, side);
+  const v = 2 * predictAttackerWin(valueFeatures(view, side, engine), model) - 1;
+  return side === attacker ? v : -v;
 }
