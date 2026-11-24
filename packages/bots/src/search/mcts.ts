@@ -2,7 +2,7 @@
  * `mcts2` (SRC-005): a turn-level search over Heuristic 2 parameter presets. At its FIRST decision of each own Player Turn, in
  * a `SEARCH_SCENARIO`, it runs one search: `ucbSearch` (UCB1) over the presets with `sims` rollouts; each rollout plays the rest
  * of the own Player Turn with the preset, then `opponentTurns` Player Turns of the opponent, valued by `evaluate` for the bot's
- * seat (`rollout` of `sim.ts`). The preset with the highest mean is then played by Heuristic 2 until the next search. In every
+ * seat (`rollout` of `sim.ts`), or by `evaluateLearned` of the configured `value` model (VAL-006). The preset with the highest mean is then played by Heuristic 2 until the next search. In every
  * other scenario it plays plain Heuristic 2 and counts each decision as a fallback (SRC-001).
  *
  * Player Turns. A Player Turn is the `(turn, attacker)` pair of the view, as in `sim.ts`. A search starts at a `choose` whose
@@ -34,7 +34,7 @@
  * Errors. A throw inside a search that is not an abort (a rollout that throws, a value that is not finite) is counted in
  * `swallowedErrors`, its message is kept in `lastError`, and the decision is plain Heuristic 2's with `base`.
  */
-import type { Action, SideId } from '@asl/engine';
+import type { Action, Engine, GameState, SideId } from '@asl/engine';
 import type { BotChoose, BotInit, BotRuntime } from '../types';
 import { isRecord, paramsHash } from '../util';
 import { DEFAULT_PARAMS2, mergeParams2 } from '../heuristic2/params';
@@ -42,6 +42,8 @@ import type { Heuristic2Params } from '../heuristic2/params';
 import { createHeuristic2Policy } from '../heuristic2/policy';
 import { isSearchScenario } from './scenarios';
 import { createSlicer, playerTurnOf, rollout as simulate } from './sim';
+import { evaluateLearned, VALUE_FEATURE_NAMES } from './value';
+import type { ValueModel } from './value';
 import type { RolloutSpec, RunOptions, SimStats } from './sim';
 import { copySearchStats, newSearchStats } from './stats';
 import type { SearchSession } from './stats';
@@ -57,12 +59,18 @@ export interface Mcts2Config {
   presets: readonly Mcts2Preset[];
   /** Own Player Turns in the tree: 1, or 2 for a second level of presets. */
   depthTurns: 1 | 2;
-  /** Opponent Player Turns a rollout plays after each own segment: a whole number >= 1. */
+  /** Opponent Player Turns a rollout plays after each own segment: a whole number >= 1 (>= 0 with `value`; 0 needs `depthTurns` 1). */
   opponentTurns: number;
   /** The UCB1 exploration constant, a finite number >= 0. */
   exploration: number;
   /** Heuristic 2 parameter overrides the bot plays with (under every preset). */
   base: Partial<Heuristic2Params>;
+  /**
+   * The learned value (VAL-006): a model returned by `loadValueModel`. When present, every rollout is valued by `evaluateLearned`
+   * for the bot's seat instead of `evaluate`, and `opponentTurns` may be 0. Absent: R3's bot exactly. Resolving a path or a hash
+   * into a model is the host's job.
+   */
+  value?: ValueModel;
 }
 
 /** The built-in presets of SRC-005. */
@@ -136,7 +144,27 @@ function resolvePreset(preset: unknown, index: number): ResolvedPreset {
   return { name: `custom${index}`, overrides: { ...validateOverrides(preset, `presets[${index}]`) } };
 }
 
-const KEYS: readonly string[] = Object.keys(DEFAULT_MCTS2_CONFIG);
+/** `value` is a known key although the default configuration has none (it is absent by default, VAL-007). */
+const KEYS: readonly string[] = [...Object.keys(DEFAULT_MCTS2_CONFIG), 'value'];
+
+/** `value` must be a model that `loadValueModel` returned: frozen, schema 1, a hash, and arrays of the feature count. Anything else is a construction error. */
+function validateValue(value: unknown): ValueModel {
+  const n = VALUE_FEATURE_NAMES.length;
+  const m = value as Partial<Record<keyof ValueModel, unknown>> | null;
+  const arrayOk = (a: unknown): boolean => Array.isArray(a) && a.length === n;
+  const ok =
+    typeof m === 'object' &&
+    m !== null &&
+    Object.isFrozen(m) &&
+    m.schema === 1 &&
+    typeof m.hash === 'string' &&
+    arrayOk(m.mean) &&
+    arrayOk(m.scale) &&
+    arrayOk(m.weights) &&
+    typeof m.bias === 'number';
+  if (!ok) throw bad('value must be a model returned by loadValueModel (a frozen object with a hash), a path or a hash is resolved by the host');
+  return value as ValueModel;
+}
 
 /** The full, validated configuration for `config` (an `undefined` entry takes the default), and its resolved presets. Throws a `RangeError` naming what is wrong. */
 function resolveMcts2Config(config: unknown): { config: Mcts2Config; presets: ResolvedPreset[] } {
@@ -149,8 +177,11 @@ function resolveMcts2Config(config: unknown): { config: Mcts2Config; presets: Re
   if (presetList.length === 0) throw bad('presets must not be empty');
   const presets = presetList.map(resolvePreset);
   const base = { ...validateOverrides(given('base'), 'base') };
+  const value = config['value'] === undefined ? undefined : validateValue(config['value']);
   const opponentTurns = given('opponentTurns');
-  if (!Number.isInteger(opponentTurns) || opponentTurns < 1) throw bad(`opponentTurns must be a whole number >= 1, got ${opponentTurns}`);
+  // R3's rule (a whole number >= 1); with a learned value 0 is allowed too: the rollout ends at the end of the own segment.
+  const minOpponentTurns = value ? 0 : 1;
+  if (!Number.isInteger(opponentTurns) || opponentTurns < minOpponentTurns) throw bad(`opponentTurns must be a whole number >= ${minOpponentTurns}, got ${opponentTurns}`);
   const resolved: Mcts2Config = {
     sims: given('sims'),
     presets: presetList.map((p) => (typeof p === 'string' ? p : { ...(p as object) })) as Mcts2Preset[],
@@ -158,9 +189,12 @@ function resolveMcts2Config(config: unknown): { config: Mcts2Config; presets: Re
     opponentTurns,
     exploration: given('exploration'),
     base,
+    ...(value ? { value } : {}),
   };
   // sims (0 or >= presets ** depthTurns), depthTurns and exploration: the rules of the UCB core.
   validateUcbConfig({ presetCount: presets.length, sims: resolved.sims, depthTurns: resolved.depthTurns, exploration: resolved.exploration });
+  // A second own segment follows an opponent turn, so a rollout of depth 2 cannot end at the end of the first one.
+  if (opponentTurns === 0 && resolved.depthTurns === 2) throw bad('opponentTurns 0 needs depthTurns 1 (the second own segment follows an opponent Player Turn)');
   return { config: resolved, presets };
 }
 
@@ -173,6 +207,9 @@ export function makeMcts2Bot(config: Partial<Mcts2Config> = {}, runtime: Mcts2Ru
   const now = runtime.now ?? ((): number => performance.now());
   const rolloutOf = runtime.rollout ?? simulate;
   const baseParams = mergeParams2(cfg.base);
+  const model = cfg.value;
+  // The valuation of a rollout: only with a value is it given to the simulator, so without one the specs and the numbers are R3's.
+  const valueFn = model ? (view: GameState, side: SideId, engine: Engine): number => evaluateLearned(view, side, engine, model) : undefined;
   const description = {
     sims: cfg.sims,
     presets: presets.map((p) => ({ name: p.name, overrides: { ...p.overrides } })),
@@ -181,6 +218,7 @@ export function makeMcts2Bot(config: Partial<Mcts2Config> = {}, runtime: Mcts2Ru
     exploration: cfg.exploration,
     base: { ...baseParams },
     rolloutOpponent: 'Heuristic 2 at its default parameters, in the opposite seat',
+    ...(model ? { value: { hash: model.hash, schema: model.schema } } : {}),
   };
   const hash = paramsHash(description);
   const searchable = cfg.sims > 0 && presets.length > 1;
@@ -226,6 +264,7 @@ export function makeMcts2Bot(config: Partial<Mcts2Config> = {}, runtime: Mcts2Ru
               preset: presets[path[0]!]!.overrides,
               ...(path.length === 2 ? { preset2: presets[path[1]!]!.overrides } : {}),
               opponentTurns: cfg.opponentTurns,
+              ...(valueFn ? { valueFn } : {}),
               searchIndex,
               rolloutIndex,
               ...(runtime.maxRolloutActions !== undefined ? { maxActions: runtime.maxRolloutActions } : {}),
