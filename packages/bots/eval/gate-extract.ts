@@ -235,29 +235,36 @@ export function extractRows(rec: GateRecord): Extraction {
   return { rows, finished, skipped: null };
 }
 
-/** Reads the `games-*.jsonl.gz` files of `dir` (gzip JSONL, one gzip member per record is fine), heavy fields dropped. */
-export function* readRecords(dir: string): Generator<GateRecord> {
-  const files = readdirSync(dir)
+/** The `games-*.jsonl.gz` file names of `dir`, sorted (the order `readRecords` reads them in). */
+export function recordFiles(dir: string): string[] {
+  return readdirSync(dir)
     .filter((f) => /^games-.*\.jsonl\.gz$/.test(f))
     .sort();
-  for (const f of files) {
-    const text = gunzipSync(readFileSync(join(dir, f))).toString('utf8');
-    for (const line of text.split('\n')) {
-      if (line === '') continue;
-      const r = JSON.parse(line) as GateRecord & Record<string, unknown>;
-      yield {
-        key: r.key,
-        scenarioId: r.scenarioId,
-        seed: r.seed,
-        mirror: r.mirror,
-        los: r.los,
-        balance: r.balance,
-        bots: Object.fromEntries(Object.entries(r.bots).map(([s, b]) => [s, { id: b.id }])),
-        actions: r.actions,
-        checkpoints: r.checkpoints,
-        result: r.result,
-        capped: r.capped,
-      };
-    }
+}
+
+/** Reads one gzip JSONL record file (one gzip member per record is fine), heavy fields dropped. */
+export function* readRecordFile(path: string): Generator<GateRecord> {
+  const text = gunzipSync(readFileSync(path)).toString('utf8');
+  for (const line of text.split('\n')) {
+    if (line === '') continue;
+    const r = JSON.parse(line) as GateRecord & Record<string, unknown>;
+    yield {
+      key: r.key,
+      scenarioId: r.scenarioId,
+      seed: r.seed,
+      mirror: r.mirror,
+      los: r.los,
+      balance: r.balance,
+      bots: Object.fromEntries(Object.entries(r.bots).map(([s, b]) => [s, { id: b.id }])),
+      actions: r.actions,
+      checkpoints: r.checkpoints,
+      result: r.result,
+      capped: r.capped,
+    };
   }
+}
+
+/** Reads the `games-*.jsonl.gz` files of `dir` (gzip JSONL, one gzip member per record is fine), heavy fields dropped. */
+export function* readRecords(dir: string): Generator<GateRecord> {
+  for (const f of recordFiles(dir)) yield* readRecordFile(join(dir, f));
 }

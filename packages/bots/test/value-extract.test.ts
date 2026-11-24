@@ -11,7 +11,8 @@ import { rngFor } from '../src';
 import { VALUE_FEATURE_NAMES, valueFeatures } from '../src/search/value';
 import { attackerOf } from './harness';
 import { PlayerTurnTracker, type GateRecord } from '../eval/gate-extract';
-import { buildValueOutput, extractValueRows, valueBoundary } from '../eval/value-extract';
+import { SEARCH_SCENARIOS } from '../src/search/scenarios';
+import { buildValueOutput, extractValueRows, parseLimit, readRecordsListing, valueBoundary } from '../eval/value-extract';
 
 /** Plays a game with a seeded random driver to its end (or `cap` decisions) and keeps every state. */
 function playRandom(id: string, seed: string, mirror = false, cap = 4000): { engine: Engine; states: GameState[]; actions: Action[] } {
@@ -244,10 +245,12 @@ describe('[VAL-004] mirrored games, clusters and determinism', () => {
     const run = (): string => JSON.stringify(buildValueOutput([plain.rec, mirrored.rec], { dir: 'd', files: [] }));
     expect(run()).toBe(run());
     const out = buildValueOutput([plain.rec, mirrored.rec], { dir: 'd', files: [] });
-    const keys = out.rows.map((r) => r.game);
-    expect(keys).toEqual([...keys].sort((a, b) => keys.indexOf(a) - keys.indexOf(b)));
-    expect(out.rows.filter((r) => r.game === plain.rec.key).map((r) => r.turn)).toEqual([1, 2, 3]);
-    expect(keys[0]).toBe(plain.rec.key);
+    // independent expected order: the records in the order given, each one's rows in turn order
+    const expected = [plain.rec, mirrored.rec].flatMap((r) => extractValueRows(r).rows.map((row) => `${row.game}#${row.turn}`));
+    expect(out.rows.map((r) => `${r.game}#${r.turn}`)).toEqual(expected);
+    expect(expected[0]).toBe(`${plain.rec.key}#1`);
+    const reversed = buildValueOutput([mirrored.rec, plain.rec], { dir: 'd', files: [] });
+    expect(reversed.rows[0]!.game).toBe(mirrored.rec.key);
   });
 
   it('[VAL-004] LIMIT replays only the first N records', () => {
@@ -262,15 +265,93 @@ describe('[VAL-004] reading records', () => {
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
   it('[VAL-004] rows come from records read in file order from a gzip JSONL directory', async () => {
-    const { readRecords } = await import('../eval/gate-extract');
     const a = recordOf('lma-10', 's15');
     const b = recordOf('lma-10', 's16');
     writeFileSync(join(dir, 'games-0002.jsonl.gz'), gzipSync(JSON.stringify(b.rec) + '\n'));
     writeFileSync(join(dir, 'games-0001.jsonl.gz'), gzipSync(JSON.stringify(a.rec) + '\n'));
-    const out = buildValueOutput(readRecords(dir), { dir, files: ['games-0001.jsonl.gz', 'games-0002.jsonl.gz'] });
-    expect(out.rows.map((r) => r.game)).toEqual([...out.rows.filter((r) => r.game === a.rec.key), ...out.rows.filter((r) => r.game === b.rec.key)].map((r) => r.game));
-    expect(out.rows[0]!.game).toBe(a.rec.key);
+    const files: string[] = [];
+    const out = buildValueOutput(readRecordsListing(dir, files), { dir, files });
+    expect(out.rows.map((r) => `${r.game}#${r.turn}`)).toEqual(
+      [a.rec, b.rec].flatMap((r) => extractValueRows(r).rows.map((row) => `${row.game}#${row.turn}`)),
+    );
+    expect(out.source.files).toEqual(['games-0001.jsonl.gz', 'games-0002.jsonl.gz']);
     expect(out.games).toBe(2);
     expect(out.clusters).toBe(2);
+  });
+
+  it('[VAL-004] source.files lists only the files actually read when LIMIT stops early', () => {
+    const files: string[] = [];
+    const out = buildValueOutput(readRecordsListing(dir, files), { dir, files }, 1);
+    expect(out.games).toBe(1);
+    expect(out.source.files).toEqual(['games-0001.jsonl.gz']);
+  });
+});
+
+describe('[VAL-004] per-scenario numbers', () => {
+  const lma = recordOf('lma-10', 's15');
+  const lmaMirror = recordOf('lma-10', 's15', { mirror: true });
+  const sk = recordOf('sk-s7', 'gate-e2e');
+  const skBad: GateRecord = { ...sk.rec, key: 'bad', checkpoints: [{ seq: sk.rec.checkpoints[0]!.seq, hash: 'deadbeef' }] };
+  const lmaDraw = { ...lma.rec, key: 'draw', result: { winner: null, reason: 'draw' } } as GateRecord;
+  const other: GateRecord = { ...sk.rec, key: 'other', scenarioId: 'sk-s17' };
+  const randomSeat: GateRecord = { ...lma.rec, key: 'rnd', bots: { am: { id: 'random' }, ge: { id: 'heuristic2' } } };
+  const recs = [lma.rec, skBad, lmaMirror.rec, other, sk.rec, lmaDraw, randomSeat];
+  const out = buildValueOutput(recs, { dir: 'd', files: [] });
+  const blank = { games: 0, rows: 0, clusters: 0, noWinner: 0, finished: 0, skipped: {} };
+
+  it('[VAL-004] has the 14 search scenarios in SEARCH_SCENARIOS order, then the other scenarios seen', () => {
+    expect(Object.keys(out.perScenario)).toEqual([...SEARCH_SCENARIOS, 'sk-s17']);
+    expect(out.perScenario['sk-s8']).toEqual(blank);
+  });
+
+  it('[VAL-004] counts games, rows, clusters, noWinner, finished and skips per scenario', () => {
+    const lmaRows = extractValueRows(lma.rec).rows.length + extractValueRows(lmaMirror.rec).rows.length;
+    expect(out.perScenario['lma-10']).toEqual({
+      games: 2,
+      rows: lmaRows,
+      clusters: 1,
+      noWinner: 1,
+      finished: 0,
+      skipped: { 'pass or random seat': 1 },
+    });
+    expect(out.perScenario['sk-s7']).toEqual({
+      games: 1,
+      rows: extractValueRows(sk.rec).rows.length,
+      clusters: 1,
+      noWinner: 0,
+      finished: extractValueRows(sk.rec).finished,
+      skipped: { 'checkpoint mismatch': 1 },
+    });
+    expect(out.perScenario['sk-s17']).toEqual({ ...blank, skipped: { 'not a search scenario': 1 } });
+  });
+
+  it('[VAL-004] the sums over the scenarios equal the global numbers', () => {
+    const per = Object.values(out.perScenario);
+    const sum = (f: (x: (typeof per)[number]) => number): number => per.reduce((a, x) => a + f(x), 0);
+    expect(sum((x) => x.games)).toBe(out.games);
+    expect(sum((x) => x.rows)).toBe(out.rows.length);
+    expect(sum((x) => x.clusters)).toBe(out.clusters);
+    expect(sum((x) => x.noWinner)).toBe(out.excluded.noWinner);
+    expect(sum((x) => x.finished)).toBe(out.excluded.finished);
+    const skips: Record<string, number> = {};
+    for (const x of per) for (const [k, n] of Object.entries(x.skipped)) skips[k] = (skips[k] ?? 0) + n;
+    expect(skips).toEqual(out.excluded.skipped);
+    expect(out.games).toBe(3);
+    expect(out.excluded.noWinner).toBe(1);
+  });
+});
+
+describe('[VAL-004] LIMIT validation', () => {
+  it('[VAL-004] accepts a missing or empty value as 0 and a non-negative integer as itself', () => {
+    expect(parseLimit(undefined)).toBe(0);
+    expect(parseLimit('')).toBe(0);
+    expect(parseLimit('0')).toBe(0);
+    expect(parseLimit('25')).toBe(25);
+  });
+
+  it('[VAL-004] rejects a non-numeric, negative or fractional value with a clear message', () => {
+    for (const bad of ['abc', '-1', '1.5', '10x', 'NaN']) {
+      expect(() => parseLimit(bad)).toThrow(/LIMIT.*non-negative integer/);
+    }
   });
 });

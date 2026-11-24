@@ -5,11 +5,12 @@
  * (before any decision of it, exactly where the gate observes) and the label, whether the scenario attacker won.
  * The runner is `value-extract.eval.ts`.
  */
+import { join } from 'node:path';
 import { MIRROR } from '@asl/engine';
 import { redactState } from '@asl/rules';
-import { isSearchScenario } from '../src/search/scenarios';
+import { SEARCH_SCENARIOS, isSearchScenario } from '../src/search/scenarios';
 import { VALUE_FEATURE_NAMES, valueFeatures } from '../src/search/value';
-import { PlayerTurnTracker, replayVerified } from './gate-extract';
+import { PlayerTurnTracker, readRecordFile, recordFiles, replayVerified } from './gate-extract';
 import type { GateRecord } from './gate-extract';
 
 /** One training / test row, the interface of the trainer (RL repo). */
@@ -89,16 +90,51 @@ export function extractValueRows(rec: GateRecord): ValueExtraction {
   return { rows, finished, noWinner: false, skipped: null };
 }
 
+/** The numbers of one scenario; `games` is defined as in `ValueOutput`. */
+export interface ScenarioNumbers {
+  games: number;
+  rows: number;
+  /** Distinct `baseSeed` among the scenario's rows. */
+  clusters: number;
+  noWinner: number;
+  finished: number;
+  skipped: Record<string, number>;
+}
+
 /** The rows file written by the runner. */
 export interface ValueOutput {
   featureNames: string[];
   rows: ValueRow[];
   excluded: { noWinner: number; finished: number; skipped: Record<string, number> };
-  /** Games replayed and verified (decided, no skip). */
+  /** Games replayed and verified (decided, no skip), whether or not they gave rows. */
   games: number;
   /** Distinct `(scenario, baseSeed)` among the rows. */
   clusters: number;
+  /**
+   * The same numbers per scenario (VAL-004). Keys: the 14 `SEARCH_SCENARIOS` in their order (all present, zeros when not
+   * seen), then the other scenarios seen, sorted. `games` (verified, decided), `rows`, `noWinner`, `finished` and `skipped`
+   * sum over the scenarios to `games`, `rows.length` and `excluded`, and `clusters` to the global `clusters`.
+   */
+  perScenario: Record<string, ScenarioNumbers>;
   source: { dir: string; files: string[] };
+}
+
+/** `LIMIT` env value: empty or missing is 0 (no limit); anything but a non-negative integer is an error. */
+export function parseLimit(raw: string | undefined): number {
+  if (raw === undefined || raw === '') return 0;
+  if (!/^\d+$/.test(raw)) throw new Error(`LIMIT must be a non-negative integer (0 = all), got ${JSON.stringify(raw)}`);
+  return Number(raw);
+}
+
+/**
+ * Reads the records of `dir` in file order, pushing each file's name onto `files` when it is first reached, so that after a
+ * run stopped early `files` holds only the files actually read.
+ */
+export function* readRecordsListing(dir: string, files: string[]): Generator<GateRecord> {
+  for (const f of recordFiles(dir)) {
+    files.push(f);
+    yield* readRecordFile(join(dir, f));
+  }
 }
 
 /**
@@ -108,6 +144,13 @@ export interface ValueOutput {
 export function buildValueOutput(records: Iterable<GateRecord>, source: { dir: string; files: string[] }, limit = 0): ValueOutput {
   const rows: ValueRow[] = [];
   const skipped: Record<string, number> = {};
+  const seen = new Map<string, ScenarioNumbers>();
+  const seeds = new Map<string, Set<string>>();
+  const numbers = (id: string): ScenarioNumbers => {
+    let n = seen.get(id);
+    if (!n) seen.set(id, (n = { games: 0, rows: 0, clusters: 0, noWinner: 0, finished: 0, skipped: {} }));
+    return n;
+  };
   let noWinner = 0;
   let finished = 0;
   let games = 0;
@@ -115,13 +158,34 @@ export function buildValueOutput(records: Iterable<GateRecord>, source: { dir: s
   for (const rec of records) {
     n++;
     const out = extractValueRows(rec);
+    const sc = numbers(rec.scenarioId);
     finished += out.finished;
-    if (out.noWinner) noWinner++;
-    else if (out.skipped !== null) skipped[out.skipped] = (skipped[out.skipped] ?? 0) + 1;
-    else games++;
-    for (const r of out.rows) rows.push(r);
+    sc.finished += out.finished;
+    if (out.noWinner) {
+      noWinner++;
+      sc.noWinner++;
+    } else if (out.skipped !== null) {
+      skipped[out.skipped] = (skipped[out.skipped] ?? 0) + 1;
+      sc.skipped[out.skipped] = (sc.skipped[out.skipped] ?? 0) + 1;
+    } else {
+      games++;
+      sc.games++;
+    }
+    for (const r of out.rows) {
+      rows.push(r);
+      sc.rows++;
+      let set = seeds.get(r.scenario);
+      if (!set) seeds.set(r.scenario, (set = new Set()));
+      set.add(r.baseSeed);
+    }
     if (limit > 0 && n >= limit) break;
   }
-  const clusters = new Set(rows.map((r) => `${r.scenario}\u0000${r.baseSeed}`)).size;
-  return { featureNames: [...VALUE_FEATURE_NAMES], rows, excluded: { noWinner, finished, skipped }, games, clusters, source };
+  const perScenario: Record<string, ScenarioNumbers> = {};
+  const ids = [...SEARCH_SCENARIOS, ...[...seen.keys()].filter((id) => !isSearchScenario(id)).sort()];
+  for (const id of ids) {
+    const sc = seen.get(id) ?? { games: 0, rows: 0, clusters: 0, noWinner: 0, finished: 0, skipped: {} };
+    perScenario[id] = { ...sc, clusters: seeds.get(id)?.size ?? 0 };
+  }
+  const clusters = Object.values(perScenario).reduce((a, x) => a + x.clusters, 0);
+  return { featureNames: [...VALUE_FEATURE_NAMES], rows, excluded: { noWinner, finished, skipped }, games, clusters, perScenario, source };
 }
