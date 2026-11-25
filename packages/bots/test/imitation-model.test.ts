@@ -198,6 +198,102 @@ describe('[IMP-002] model artifact and loader', () => {
   });
 });
 
+/** Rewrites a tensor to `shape` (zero data of the right length), so it MATCHES a deliberately broken architecture. */
+function retensor(j: Json, name: string, shape: number[]): void {
+  j['weights'][name] = { shape, data: new Array<number>(shape.reduce((a, b) => a * b, 1)).fill(0) };
+}
+
+describe('[IMP-002] architecture chain (tensors match the broken architecture, so only the chain check can refuse)', () => {
+  const C = CONTEXT_FEATURE_NAMES.length;
+  const D = CANDIDATE_FEATURE_NAMES.length;
+
+  it('[IMP-002] a layer whose in is not the previous out is refused naming the layer, the actual and the expected value', () => {
+    const j = fresh(); // contextEncoder: C -> 16 -> 8
+    j['architecture']['contextEncoder'][1]['in'] = 15;
+    retensor(j, 'contextEncoder.1.weight', [8, 15]);
+    expect(() => loadImitationModel(j)).toThrow(/architecture\.contextEncoder\[1\]\.in is 15, expected the previous out 16/);
+    const k = fresh(); // candidateEncoder: D -> 16 -> 8
+    k['architecture']['candidateEncoder'][1]['in'] = 17;
+    retensor(k, 'candidateEncoder.1.weight', [8, 17]);
+    expect(() => loadImitationModel(k)).toThrow(/architecture\.candidateEncoder\[1\]\.in is 17, expected the previous out 16/);
+    const h = imitationModelJson({ headHidden: [16, 12] }) as Json; // head: 20 -> 16 -> 12 -> 1
+    h['architecture']['head'][2]['in'] = 13;
+    retensor(h, 'head.2.weight', [1, 13]);
+    expect(() => loadImitationModel(h)).toThrow(/architecture\.head\[2\]\.in is 13, expected the previous out 12/);
+  });
+
+  it('[IMP-002] the first context encoder layer must take the context length', () => {
+    const j = fresh();
+    j['architecture']['contextEncoder'][0]['in'] = C - 1;
+    retensor(j, 'contextEncoder.0.weight', [16, C - 1]);
+    expect(() => loadImitationModel(j)).toThrow(new RegExp(`architecture\\.contextEncoder\\[0\\]\\.in is ${C - 1}, expected the context length ${C}`));
+  });
+
+  it('[IMP-002] the first candidate encoder layer must take the candidate numeric length', () => {
+    const j = fresh();
+    j['architecture']['candidateEncoder'][0]['in'] = D + 1;
+    retensor(j, 'candidateEncoder.0.weight', [16, D + 1]);
+    expect(() => loadImitationModel(j)).toThrow(new RegExp(`architecture\\.candidateEncoder\\[0\\]\\.in is ${D + 1}, expected the candidate numeric length ${D}`));
+  });
+
+  it('[IMP-002] the head input must be context encoder out + embedding dim + candidate encoder out', () => {
+    const j = fresh(); // 8 + 4 + 8 = 20
+    j['architecture']['head'][0]['in'] = 16; // forgot the embedding
+    retensor(j, 'head.0.weight', [16, 16]);
+    expect(() => loadImitationModel(j)).toThrow(
+      /architecture\.head\[0\]\.in is 16, expected contextEncoder out \+ embedding dim \+ candidateEncoder out = 20/,
+    );
+  });
+
+  it('[IMP-002] the last head layer must have out 1', () => {
+    const j = fresh();
+    j['architecture']['head'][1]['out'] = 2;
+    retensor(j, 'head.1.weight', [2, 16]);
+    retensor(j, 'head.1.bias', [2]);
+    expect(() => loadImitationModel(j)).toThrow(/architecture\.head last layer out is 2, expected 1/);
+  });
+});
+
+describe('[IMP-002] values are float32-exact', () => {
+  it('[IMP-002] a tensor value outside the float32 range or below its resolution is refused and named', () => {
+    for (const bad of [1e39, -1e39]) {
+      const j = fresh();
+      tensor(j, 'head.0.bias').data[2] = bad;
+      expect(() => loadImitationModel(j)).toThrow(/head\.0\.bias.*data\[2\].*outside the float32 range/);
+    }
+    const u = fresh();
+    tensor(u, 'head.0.bias').data[2] = 1e-50; // underflows to 0 in float32
+    expect(() => loadImitationModel(u)).toThrow(/head\.0\.bias.*data\[2\].*float32-exact/);
+  });
+
+  it('[IMP-002] a tensor value that is not exactly a float32 (0.1) is refused with a float32-exact message; Math.fround(0.1) loads', () => {
+    const j = fresh();
+    tensor(j, 'typeEmbedding.weight').data[5] = 0.1;
+    expect(() => loadImitationModel(j)).toThrow(/typeEmbedding\.weight.*data\[5\].*float32-exact/);
+    tensor(j, 'typeEmbedding.weight').data[5] = Math.fround(0.1);
+    const m = loadImitationModel(j);
+    expect(m.typeEmbedding.weight[5]).toBe(Math.fround(0.1));
+    expect(m.hash).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('[IMP-002] the normalization mean and std follow the same rule', () => {
+    for (const [which, key, label] of [['context', 'mean', 'normalization.context.mean'], ['context', 'std', 'normalization.context.std'],
+      ['candidate', 'mean', 'normalization.candidate.mean'], ['candidate', 'std', 'normalization.candidate.std']] as const) {
+      for (const bad of [0.1, 1e39, 1e-50]) {
+        const j = fresh();
+        j['normalization'][which][key][3] = bad;
+        expect(() => loadImitationModel(j)).toThrow(new RegExp(`${label.replace(/\./g, '\\.')}\\[3\\].*float32`));
+      }
+      const ok = fresh();
+      ok['normalization'][which][key][3] = Math.fround(0.1);
+      expect(() => loadImitationModel(ok)).not.toThrow();
+    }
+    const j = fresh();
+    j['normalization']['context']['mean'][3] = 0.1;
+    expect(() => loadImitationModel(j)).toThrow(/float32-exact/);
+  });
+});
+
 describe('[IMP-005] size limit of the model', () => {
   it('[IMP-005] a model within the limit loads and reports its weight count', () => {
     const m = loadImitationModel(fresh());

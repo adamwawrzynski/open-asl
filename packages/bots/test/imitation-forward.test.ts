@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ACTION_TYPES, CANDIDATE_FEATURE_NAMES, CONTEXT_FEATURE_NAMES, loadImitationModel, scoreCandidates } from '../src/imitation';
-import { imitationModelJson, type FixtureTensor } from './imitationModelFixture';
+import { imitationModelJson, type FixtureTensor, type ImitationFixtureOptions } from './imitationModelFixture';
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -130,9 +130,9 @@ describe('[IMP-003] scoreCandidates forward pass', () => {
     j['normalization'].candidate.mean[0] = 1;
     j['normalization'].candidate.std[0] = 0;
     j['normalization'].candidate.mean[1] = 0;
-    j['normalization'].candidate.std[1] = 1e-9;
-    w('candidateEncoder.0.weight')[0] = 1e-6; // picks numeric[0]
-    w('candidateEncoder.0.weight')[1] = 1e-6; // picks numeric[1]
+    j['normalization'].candidate.std[1] = Math.fround(1e-9);
+    w('candidateEncoder.0.weight')[0] = Math.fround(1e-6); // picks numeric[0]
+    w('candidateEncoder.0.weight')[1] = Math.fround(1e-6); // picks numeric[1]
     w('head.0.weight')[2] = 1; // [ctx0, emb0, cand0]
     w('head.1.weight')[0] = 1;
     const m = loadImitationModel(j);
@@ -142,8 +142,8 @@ describe('[IMP-003] scoreCandidates forward pass', () => {
     expect(Math.abs(run(1, 0))).toBeLessThan(1e-12);
     expect(Number.isFinite(run(5, 5))).toBe(true);
     // the same std exactly at the floor behaves identically
-    j['normalization'].candidate.std[0] = 1e-6;
-    j['normalization'].candidate.std[1] = 1e-6;
+    j['normalization'].candidate.std[0] = Math.fround(1e-6);
+    j['normalization'].candidate.std[1] = Math.fround(1e-6);
     const m2 = loadImitationModel(j);
     expect(scoreCandidates(new Array<number>(C).fill(0), [{ typeIndex: 0, numeric: num(3, 0.5) }], m2)[0]).toBe(run(3, 0.5));
   });
@@ -179,4 +179,112 @@ describe('[IMP-003] scoreCandidates forward pass', () => {
     const b = scoreCandidates(Float64Array.from(x), [{ typeIndex: 4, numeric: Float64Array.from(n) }], m);
     expect(b).toEqual(a);
   });
+});
+
+/**
+ * An independent, deliberately naive reference of the formulas of the model.ts header, working on the JSON document: one
+ * plain loop nest per layer over `W[out][in]` (row-major data), the head input is built as a real concatenation. It shares no
+ * code with forward.ts.
+ */
+function referenceScores(
+  j: Json,
+  contextVector: number[],
+  candidates: { typeIndex: number; numeric: number[] }[],
+): number[] {
+  const W = (name: string): number[][] => {
+    const t = j['weights'][name] as FixtureTensor;
+    const [rows, cols] = t.shape as [number, number];
+    const m: number[][] = [];
+    for (let r = 0; r < rows; r++) m.push(t.data.slice(r * cols, (r + 1) * cols));
+    return m;
+  };
+  const dense = (prefix: string, i: number, x: number[], relu: boolean): number[] => {
+    const w = W(`${prefix}.${i}.weight`);
+    const b = (j['weights'][`${prefix}.${i}.bias`] as FixtureTensor).data;
+    const y: number[] = [];
+    for (let r = 0; r < w.length; r++) {
+      let acc = b[r]!;
+      for (let k = 0; k < x.length; k++) acc += w[r]![k]! * x[k]!;
+      y.push(relu ? Math.max(acc, 0) : acc);
+    }
+    return y;
+  };
+  const mlp = (prefix: string, n: number, x: number[]): number[] => {
+    let v = x;
+    for (let i = 0; i < n; i++) v = dense(prefix, i, v, true);
+    return v;
+  };
+  const standardise = (x: number[], nm: { mean: number[]; std: number[] }): number[] =>
+    x.map((v, i) => (v - nm.mean[i]!) / Math.max(nm.std[i]!, 1e-6));
+  const arch = j['architecture'];
+  const ctx = mlp('contextEncoder', arch.contextEncoder.length, standardise(contextVector, j['normalization'].context));
+  const emb = j['weights']['typeEmbedding.weight'] as FixtureTensor;
+  const dim = emb.shape[1]!;
+  return candidates.map((c) => {
+    const enc = mlp('candidateEncoder', arch.candidateEncoder.length, standardise(c.numeric, j['normalization'].candidate));
+    let v = [...ctx, ...emb.data.slice(c.typeIndex * dim, (c.typeIndex + 1) * dim), ...enc];
+    const nh = arch.head.length as number;
+    for (let i = 0; i < nh; i++) v = dense('head', i, v, i < nh - 1);
+    return v[0]!;
+  });
+}
+
+function seededRandom(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+describe('[IMP-003] scoreCandidates against an independent naive reference (multi-layer architectures)', () => {
+  const architectures: [string, ImitationFixtureOptions][] = [
+    ['2-layer encoders, 3-layer head', { contextHidden: [16, 8], candidateHidden: [12, 8], headHidden: [10, 6] }],
+    ['2-layer encoders, 4-layer head', { contextHidden: [10, 6], candidateHidden: [8, 6], headHidden: [11, 9, 7] }],
+    ['3-layer encoders, 3-layer head', { contextHidden: [16, 12, 8], candidateHidden: [14, 10, 6], headHidden: [9, 5], embeddingDim: 3 }],
+    ['1-layer encoders, 1-layer head (head input straight to one logit)', { contextHidden: [7], candidateHidden: [5], headHidden: [], embeddingDim: 6 }],
+    ['1-layer encoders, 2-layer head', { contextHidden: [6], candidateHidden: [9], headHidden: [4] }],
+    ['default sizes', {}],
+  ];
+
+  for (const [title, opts] of architectures) {
+    it(`[IMP-003] ${title}: logits equal the reference within 1e-9 (clamped stds, all context outputs active, several types)`, () => {
+      for (const seed of [1, 2, 3, 4]) {
+        const j = imitationModelJson({ ...opts, seed }) as Json;
+        // every context output is positive: dropping or mis-reading any of them changes the logits
+        const lastCtx = j['architecture'].contextEncoder.length - 1;
+        const bias = (j['weights'][`contextEncoder.${lastCtx}.bias`] as FixtureTensor).data;
+        for (let k = 0; k < bias.length; k++) bias[k] = Math.fround(1 + k / 10);
+        // std entries of 0 and 1e-9 (both clamp to 1e-6) on the context side and on the candidate side
+        j['normalization'].context.std[0] = 0;
+        j['normalization'].context.std[1] = Math.fround(1e-9);
+        j['normalization'].candidate.std[0] = 0;
+        j['normalization'].candidate.std[2] = Math.fround(1e-9);
+        const m = loadImitationModel(j);
+
+        const rnd = seededRandom(seed * 101);
+        const x = Array.from({ length: C }, (_, k) => (rnd() - 0.5) * 6 + j['normalization'].context.mean[k]);
+        x[0] = j['normalization'].context.mean[0] + 3e-6; // (x - mean) / 1e-6 = 3 under the clamp
+        x[1] = j['normalization'].context.mean[1] - 2e-6;
+        const cands = Array.from({ length: 6 }, (_, i) => {
+          const numeric = Array.from({ length: D }, (_, k) => (rnd() - 0.5) * 6 + j['normalization'].candidate.mean[k]);
+          numeric[0] = j['normalization'].candidate.mean[0] + (i + 1) * 1e-6;
+          numeric[2] = j['normalization'].candidate.mean[2] - 1.5e-6;
+          return { typeIndex: (i * 11 + seed) % ACTION_TYPES.length, numeric };
+        });
+        expect(new Set(cands.map((c) => c.typeIndex)).size).toBe(6);
+        const got = scoreCandidates(x, cands, m);
+        const want = referenceScores(j, x, cands);
+        expect(got.length).toBe(want.length);
+        got.forEach((v, i) => {
+          expect(Number.isFinite(v)).toBe(true);
+          expect(Math.abs(v - want[i]!)).toBeLessThan(1e-9);
+        });
+        expect(new Set(want.map((v) => v.toFixed(6))).size).toBeGreaterThan(1);
+      }
+    });
+  }
 });

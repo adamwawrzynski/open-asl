@@ -38,16 +38,19 @@
  *   `logit_c = head(concat(ctx, cand))`
  * The concatenation order is `[ctx, embedding, candidateEncoding]` (head `in` = ctxOut + E + candOut, in this order).
  * Values in `data` are JSON numbers that round-trip exactly to float32 (the loader stores float32 in `Float32Array`; the
- * forward pass accumulates in float64). The `useContext` switch of the trainer (the context-free baseline of IME-002) exists
+ * forward pass accumulates in float64). The loader ENFORCES this: every tensor value and every `normalization` mean and std must
+ * satisfy `Math.fround(x) === x` (so no overflow to Infinity, no underflow to 0 and no rounding); the writer must therefore
+ * print float32 values (the Python trainer: `float(np.float32(x))` before dumping to JSON), e.g. 0.1 is refused and
+ * `Math.fround(0.1)` = 0.10000000149011612 is accepted. The `useContext` switch of the trainer (the context-free baseline of IME-002) exists
  * only in the trainer: such a model is never exported and is not loadable.
  *
  * What the loader enforces (the first difference is named in the error): `schema` 1; `featureSchema`, `actionTypes` and both name
- * lists equal the code's; normalization lengths equal the dimensions and every number is finite (std too); the architecture chain
+ * lists equal the code's; normalization lengths equal the dimensions and every number is finite and float32-exact (std too); the architecture chain
  * (each layer `in` is the previous `out`, head input = ctxOut + E + candOut, last head layer out 1, `activation` 'relu',
  * typeEmbedding vocab = ACTION_TYPES.length, first contextEncoder in = context length, first candidateEncoder in = candidate
  * numeric length, at least one layer in each encoder and in the head); at most `MAX_IMITATION_WEIGHTS` weights in all tensors
  * (checked from the architecture before any tensor is read); every tensor present with the exact shape and `data.length`, all
- * values finite numbers; no unknown tensor. Unknown top-level keys are ignored and are not part of the hash.
+ * values finite float32-exact numbers; no unknown tensor. Unknown top-level keys are ignored and are not part of the hash.
  *
  * The result is deep-frozen: objects and arrays are frozen. The `Float32Array` tensors cannot be frozen element-wise (JavaScript
  * refuses to freeze a non-empty typed array), so their containers are frozen and their contents must be treated as read-only.
@@ -125,11 +128,19 @@ function checkNames(json: Rec, key: string, expected: readonly string[]): string
   return got.slice() as string[];
 }
 
+/** Throws unless `x` is a finite number that is exactly a float32 (`Math.fround(x) === x`, so no overflow and no rounding). */
+function checkFloat32(x: unknown, label: string): void {
+  if (typeof x !== 'number' || !Number.isFinite(x)) return fail(`${label} is not a finite number (${show(x)})`);
+  const f = Math.fround(x);
+  if (!Number.isFinite(f)) return fail(`${label} is ${x}, outside the float32 range`);
+  if (f !== x) return fail(`${label} is ${x}, it must be a float32-exact number (Math.fround of it is ${f})`);
+}
+
 function numberList(v: unknown, label: string, length: number): number[] {
   if (!Array.isArray(v)) return fail(`${label} must be an array of ${length} numbers`);
   if (v.length !== length) return fail(`${label} has length ${v.length}, expected ${length}`);
   for (let i = 0; i < v.length; i++) {
-    if (typeof v[i] !== 'number' || !Number.isFinite(v[i])) return fail(`${label}[${i}] is not a finite number (${show(v[i])})`);
+    checkFloat32(v[i], `${label}[${i}]`);
   }
   return v.slice() as number[];
 }
@@ -185,8 +196,8 @@ function readTensor(weights: Rec, name: string, shape: number[], seen: Set<strin
   const f32 = new Float32Array(length);
   for (let i = 0; i < length; i++) {
     const x: unknown = data[i];
-    if (typeof x !== 'number' || !Number.isFinite(x)) return fail(`tensor ${name} data[${i}] is not a finite number (${show(x)})`);
-    f32[i] = x;
+    checkFloat32(x, `tensor ${name} data[${i}]`);
+    f32[i] = x as number;
   }
   return { f32, raw: { shape: shape.slice(), data: data.slice() as number[] } };
 }
