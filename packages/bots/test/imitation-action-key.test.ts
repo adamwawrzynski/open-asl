@@ -4,7 +4,7 @@ import { redactState } from '@asl/rules';
 import { canonicalJson } from '@asl/engine';
 import type { Action, Engine } from '@asl/engine';
 import { actionKey, decisionSample } from '../src/imitation';
-import { positions } from './imitationPositions';
+import { hiddenPiecePosition, positions } from './imitationPositions';
 
 const act = (a: Record<string, unknown>): Action => ({ side: 'ge', decisionId: 'd1', ...a }) as Action;
 
@@ -73,33 +73,17 @@ describe('[IMD-001] decision sample', () => {
   }, 60_000);
 
   it('[IMD-001] legal list from the true state: a legal action naming a piece the view hides is kept in legal, absent from view, no error', async () => {
-    // lma-4 hides the German pieces from the American viewer (the first decision of the Rally Phase is the American one).
-    const sc = scenarioById('lma-4')!;
-    const { engine, state: s0 } = newGame(sc, 'hid', { los: 'grid' });
-    let state = s0;
-    let owner = engine.currentDecision(state)!.owner;
-    let hidden: string | undefined;
-    for (let i = 0; i < 300 && !state.result; i++) {
-      const dec = engine.currentDecision(state)!;
-      owner = dec.owner;
-      const view = redactState(engine, state, owner);
-      hidden = Object.keys(state.pieces).find((id) => !view.pieces[id] && state.pieces[id]!.side !== owner);
-      const legal = engine.legalActions(state, owner);
-      if (hidden !== undefined && legal.length > 0) break;
-      hidden = undefined;
-      state = engine.submit(state, legal[0]!).state;
-    }
-    expect(hidden).toBeDefined();
+    const { engine, state, owner, hidden } = hiddenPiecePosition();
     // No rule of the 14 + 13 scenarios was found that lists an own-view-hidden piece (own pieces are never hidden from their owner), so a
     // stand-in engine appends one legal action naming the hidden piece: the sample must read the legal list from the engine, whatever it names.
-    const named = act({ type: 'cc.declare', attacks: [{ attackers: [], targets: [hidden!] }], side: owner, decisionId: engine.currentDecision(state)!.id });
+    const named = act({ type: 'cc.declare', attacks: [{ attackers: [], targets: [hidden] }], side: owner, decisionId: engine.currentDecision(state)!.id });
     const standIn = Object.create(engine) as Engine;
     standIn.legalActions = (st, side, types) => [...engine.legalActions(st, side, types), named];
     const sample = decisionSample(standIn, state, owner);
     expect(sample.legal.at(-1)).toEqual(named);
-    expect(JSON.stringify(sample.legal.at(-1))).toContain(hidden!);
-    expect(sample.view.pieces[hidden!]).toBeUndefined();
-    expect(JSON.stringify(sample.view)).not.toContain(hidden!);
+    expect(JSON.stringify(sample.legal.at(-1))).toContain(hidden);
+    expect(sample.view.pieces[hidden]).toBeUndefined();
+    expect(JSON.stringify(sample.view)).not.toContain(hidden);
     expect(sample.keys).toHaveLength(sample.legal.length);
   }, 60_000);
 
