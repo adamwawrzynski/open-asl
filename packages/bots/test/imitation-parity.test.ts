@@ -156,6 +156,23 @@ if (process.env['UPDATE_PARITY'] === '1') {
       expect(py.map((r) => r.length)).toEqual(decisions.map((d) => d.candidates.length));
     });
 
+    it('[IMP-003] the fixture is not degenerate: every normalised input and every logit is below 1e3 in magnitude', () => {
+      const z = (x: number, mean: number, std: number): number => Math.abs((x - mean) / Math.max(std, 1e-6));
+      const nc = model.normalization.context;
+      const nk = model.normalization.candidate;
+      let maxZ = 0;
+      for (const d of decisions) {
+        d.context.forEach((x, i) => (maxZ = Math.max(maxZ, z(x, nc.mean[i]!, nc.std[i]!))));
+        for (const c of d.candidates) c.numeric.forEach((x, i) => (maxZ = Math.max(maxZ, z(x, nk.mean[i]!, nk.std[i]!))));
+      }
+      const maxLogit = Math.max(...py.flat().map(Math.abs));
+      console.log(`[IMP-003] fixture scale: max |normalised input| = ${maxZ.toFixed(2)}, max |logit| = ${maxLogit.toFixed(3)}`);
+      expect(maxZ).toBeLessThan(1e3);
+      expect(maxLogit).toBeLessThan(1e3);
+      // the trainer's stdFloor (0.01), not the format floor of 1e-6, is what the model stores
+      expect(Math.min(...nc.std, ...nk.std)).toBeGreaterThanOrEqual(0.01);
+    });
+
     it('[IMP-003] the model is a trained one: non-trivial weights, the dimensions of the config', () => {
       expect(model.provenance.trainerCommit).toMatch(/^[0-9a-f]{40}/);
       expect(model.contextEncoder.map((l) => l.out)).toEqual([32, 16]);

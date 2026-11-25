@@ -9,5 +9,6 @@
   "patience": 8,
   "weightDecay": 0.0,
   "seed": 0,
+  "stdFloor": 0.01,
   "useContext": true
 }
