@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { newGame, scenarioById } from '@asl/content';
 import { redactState, statics } from '@asl/rules';
+import { cubeDistance } from '@asl/engine';
 import type { Action, Engine, GameState, HexId, SideId } from '@asl/engine';
 import { hexDistance } from '../src/heuristic2/plan';
 import { SEARCH_SCENARIOS } from '../src/search/scenarios';
@@ -187,6 +188,44 @@ describe('[IMD-002] candidate numbers', () => {
     expect(at(step(closer), 'unitObjDist')).toBeGreaterThan(0);
     // an action that does not move has no progress, whatever it targets
     expect(at(cf(p.view, { type: 'fire', decl: { units: [unit], sw: [], target: closer } }, p.side, p.engine), 'progress')).toBe(0);
+  }, 180_000);
+
+  it('[IMD-002] progress of a move.step (the acting units come from the moving stack): +1 one hex closer, -1 one hex away, computed from cube distances of the hex ids', async () => {
+    const ps = await positions('sk-s7', 1000, { stepCap: 600 });
+    let closer = 0;
+    let farther = 0;
+    let checked = 0;
+    for (const p of ps) {
+      const ms = p.view.ext['sk1.move'] as { units: string[] } | undefined;
+      if (!ms || ms.units.length === 0) continue;
+      const env = p.engine.env(p.view);
+      const { map, scenario } = statics(env);
+      // the hexes named by the side's victory conditions, composite (`all` / `any`) ones included, read straight from the scenario data
+      const targets = new Set<HexId>();
+      const collect = (vc: { side?: string; hexes?: HexId[]; of?: unknown[] }): void => {
+        if (vc.side === p.side && vc.hexes) vc.hexes.forEach((h) => targets.add(h));
+        vc.of?.forEach((c) => collect(c as Parameters<typeof collect>[0]));
+      };
+      scenario.victory.forEach((vc) => collect(vc as Parameters<typeof collect>[0]));
+      if (targets.size === 0) continue;
+      // independent of the implementation: cube distances of the map's own hexes
+      const near = (h: HexId): number => Math.min(...[...targets].map((t) => cubeDistance(map.hex(h)!.cube, map.hex(t)!.cube)));
+      const stackHexes = ms.units.map((u) => (p.view.pieces[u]!.loc as { hex: HexId }).hex);
+      const before = stackHexes.reduce((sum, h) => sum + near(h), 0) / stackHexes.length;
+      for (const a of p.legal) {
+        if (a.type !== 'move.step' || typeof a['to'] !== 'string' || !map.hex(a['to'])) continue;
+        const f = candidateFeatures(p.view, a, p.side, p.engine).numeric;
+        const expected = before - near(a['to']);
+        expect(at(f, 'progress')).toBeCloseTo(expected, 9);
+        expect(at(f, 'unitObjDist')).toBeCloseTo(before, 9);
+        checked++;
+        if (expected === 1) closer++;
+        if (expected === -1) farther++;
+      }
+    }
+    expect(checked).toBeGreaterThan(20);
+    expect(closer).toBeGreaterThan(0);
+    expect(farther).toBeGreaterThan(0);
   }, 180_000);
 
   it('[IMD-002] counts, endPhase flag and firepower of the named pieces come from the view and the counter definitions', async () => {

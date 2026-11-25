@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { newGame, scenarioById } from '@asl/content';
 import { redactState } from '@asl/rules';
 import { canonicalJson } from '@asl/engine';
-import type { Action, Engine } from '@asl/engine';
+import type { Action, Engine, GameState } from '@asl/engine';
 import { actionKey, decisionSample } from '../src/imitation';
 import { hiddenPiecePosition, positions } from './imitationPositions';
 
@@ -77,9 +77,20 @@ describe('[IMD-001] decision sample', () => {
     // No rule of the 14 + 13 scenarios was found that lists an own-view-hidden piece (own pieces are never hidden from their owner), so a
     // stand-in engine appends one legal action naming the hidden piece: the sample must read the legal list from the engine, whatever it names.
     const named = act({ type: 'cc.declare', attacks: [{ attackers: [], targets: [hidden] }], side: owner, decisionId: engine.currentDecision(state)!.id });
+    // The stand-in answers the TRUE state (identity) with the extra action and anything else (the redacted view) without it, and records
+    // the state objects it is asked about: a sample that asked about the view would miss `named` and show up in `asked`.
+    const asked: GameState[] = [];
     const standIn = Object.create(engine) as Engine;
-    standIn.legalActions = (st, side, types) => [...engine.legalActions(st, side, types), named];
+    standIn.legalActions = (st, side, types) => {
+      asked.push(st);
+      const real = engine.legalActions(st, side, types);
+      return st === state ? [...real, named] : real;
+    };
     const sample = decisionSample(standIn, state, owner);
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toBe(state);
+    expect(asked[0]).not.toEqual(sample.view);
+    expect(sample.legal).toEqual([...engine.legalActions(state, owner), named]);
     expect(sample.legal.at(-1)).toEqual(named);
     expect(JSON.stringify(sample.legal.at(-1))).toContain(hidden);
     expect(sample.view.pieces[hidden]).toBeUndefined();
