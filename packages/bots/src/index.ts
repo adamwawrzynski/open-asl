@@ -23,3 +23,5 @@ export type { SearchSession, SearchStats } from './search/stats';
 // Learned state value (R4): the feature vector, the model loader and the learned evaluation.
 export { VALUE_FEATURE_NAMES, scenarioAttacker, valueFeatures, loadValueModel, predictAttackerWin, evaluateLearned } from './search/value';
 export type { ValueModel, ValueModelProvenance } from './search/value';
+// Imitation (R5): the action key, the decision sample and the action and context features.
+export * from './imitation';
