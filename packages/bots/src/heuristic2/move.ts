@@ -16,7 +16,9 @@
  *  - `advance`: MANEUVER stacks advance into an adjacent goal hex (enemy-occupied only with `useCcAdvance`), else into
  *    the next hex of their path (off the map from an exit goal hex); an off-board stack that may still enter does so
  *    (it would be eliminated otherwise).
- *  - `cc.declare`: the declaration whose attackers are all MANEUVER units, in a goal hex; otherwise no attacks.
+ *  - `cc.declare`: the declaration whose attackers are all MANEUVER units, in a goal hex; otherwise no attacks. With
+ *    `fixCcAttack` the goal hex is not required, and when no declaration has only MANEUVER attackers the first declaration
+ *    with attacks that the rules list is taken (units of any role).
  */
 import type { Action, HexId, PieceId, QueryEnv } from '@asl/engine';
 import { hexOfLoc, statics } from '@asl/rules';
@@ -24,7 +26,7 @@ import type { MoveState } from '@asl/rules';
 import type { H2Context } from './context';
 import { findPath, mfPerTurn } from './path';
 import type { PathResult } from './path';
-import { goalHexesFor, hexDistance } from './plan';
+import { goalHexKey, goalHexesFor, hexDistance, losFpRangeOf } from './plan';
 import type { TurnPlan } from './plan';
 import { stackHexOf } from './roles';
 import type { Assignment } from './roles';
@@ -65,19 +67,26 @@ function assignmentOf(plan: TurnPlan, units: readonly PieceId[]): Assignment | u
   return undefined;
 }
 
-/** What one decision knows about the map: the visible enemy stacks and the hexes they and the own units are in. */
-interface Scene {
+/**
+ * What one decision knows about the map: the visible enemy stacks and the hexes they and the own units are in (with
+ * `fixVehicleInTarget` only the own personnel: a vehicle does not gain Control).
+ */
+export interface Scene {
   enemies: ReturnType<typeof enemyStacks>;
   enemyAt: Set<HexId>;
   ownAt: Set<HexId>;
 }
 
-function sceneOf(ctx: H2Context): Scene {
+/** Exported for tests. */
+export function sceneOf(ctx: H2Context): Scene {
   const enemies = enemyStacks(ctx.env, ctx.side, ctx.p);
   const ownAt = new Set<HexId>();
   for (const id of Object.keys(ctx.env.state.pieces).sort()) {
     const pc = ctx.env.state.pieces[id]!;
-    if (pc.side === ctx.side && pc.loc.kind === 'hex' && stackHexOf(ctx.env, pc) !== null) ownAt.add(pc.loc.hex);
+    if (pc.side !== ctx.side || pc.loc.kind !== 'hex' || stackHexOf(ctx.env, pc) === null) continue;
+    // [FIX-001] A vehicle never gains building Control, so it does not make a target hex "held".
+    if (ctx.p.fixVehicleInTarget === 1 && isVehicle(ctx.env, pc.id)) continue;
+    ownAt.add(pc.loc.hex);
   }
   return { enemies, enemyAt: new Set(enemies.map((s) => s.hex)), ownAt };
 }
@@ -106,13 +115,16 @@ function usefulControlHexes(ctx: H2Context, leaf: Goal, hexes: HexId[], scene: S
 /**
  * The hexes a stack walks to now: a MANEUVER stack's leaf goal hexes (re-read from the view: Control changes as it
  * moves; for `control` / `vpTally` only the useful ones, see `usefulControlHexes`); any other stack's goal hex; with
- * neither (an unknown stack, a stack without a goal) the plan's goal hexes.
+ * neither (an unknown stack, a stack without a goal) the plan's goal hexes. Exported for tests.
  */
-function goalsOf(ctx: H2Context, plan: TurnPlan, a: Assignment | undefined, scene: Scene): HexId[] {
+export function goalsOf(ctx: H2Context, plan: TurnPlan, a: Assignment | undefined, scene: Scene): HexId[] {
   if (a && a.role === 'maneuver' && a.goalId !== null) {
     const leaf = plan.active.leaves.find((l) => l.id === a.goalId);
     if (leaf) {
-      const hs = ctx.mem.staticGoalHexes.get(`${plan.key}|${leaf.id}`) ?? goalHexesFor(ctx.env, ctx.side, leaf, ctx.p);
+      // `fixLosFp`: the goal hexes of the stack's own normal range; an empty set (no hex in range) leaves the stack without goals here, and
+      // the callers (the move step and the Advance of an entering stack) then fall back to the union `plan.goalHexes`.
+      const range = losFpRangeOf(ctx.env, ctx.side, leaf, a.stack, ctx.p);
+      const hs = ctx.mem.staticGoalHexes.get(goalHexKey(plan.key, leaf, range)) ?? goalHexesFor(ctx.env, ctx.side, leaf, ctx.p, range);
       return sortedUnique(leaf.verb === 'control' || leaf.verb === 'vpTally' ? usefulControlHexes(ctx, leaf, hs, scene) : hs);
     }
   }
@@ -418,8 +430,10 @@ function chooseCc(ctx: H2Context, plan: TurnPlan, legal: Action[]): Action | nul
   const decls = legal.filter((a) => a.type === 'cc.declare');
   if (decls.length === 0) return null;
   const none = decls.find((a) => ((a.attacks as CcAttack[] | undefined) ?? []).length === 0) ?? null;
+  // `fixCcAttack`: whatever the units' roles and the hex, a declaration with attacks is taken when the rules list one.
+  const everyone = ctx.p.fixCcAttack === 1;
   const hex = (ctx.env.state.ext[CC_KEY] as { hex?: HexId } | undefined)?.hex;
-  if (hex === undefined || !plan.goalHexes.includes(hex)) return none;
+  if (!everyone && (hex === undefined || !plan.goalHexes.includes(hex))) return none;
   let best: Action | null = null;
   let bestN = 0;
   for (const d of decls) {
@@ -430,6 +444,7 @@ function chooseCc(ctx: H2Context, plan: TurnPlan, legal: Action[]): Action | nul
       bestN = attackers.length;
     }
   }
+  if (best === null && everyone) best = decls.find((a) => ((a.attacks as CcAttack[] | undefined) ?? []).length > 0) ?? null;
   return best ?? none;
 }
 

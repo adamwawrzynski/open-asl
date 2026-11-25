@@ -21,7 +21,7 @@ describe('Heuristic 2.0 (before the defender fix) next to 2.1 in the picker', ()
   it('both are listed, 2.0 after 2.1 (the tuned snapshot sits between them), under their own names and versions', () => {
     const ids = BOT_CHOICES.map((b) => b.id);
     expect(ids.indexOf('heuristic2-v20')).toBeGreaterThan(ids.indexOf('heuristic2'));
-    expect(ids.slice(ids.indexOf('heuristic2'), ids.indexOf('heuristic2-v20') + 1)).toEqual(['heuristic2', 'heuristic2-t0', 'heuristic2-v20']);
+    expect(ids.slice(ids.indexOf('heuristic2'), ids.indexOf('heuristic2-v20') + 1)).toEqual(['heuristic2', 'heuristic2-t0', 'heuristic2-d1', 'heuristic2-d2', 'heuristic2-f1', 'mcts2', 'heuristic2-v20']);
     expect(BOT_CHOICES.find((b) => b.id === 'heuristic2')).toEqual({ id: 'heuristic2', name: 'Heuristic 2.1 (maneuver-first, defender fix)' });
     expect(BOT_CHOICES.find((b) => b.id === 'heuristic2-v20')).toEqual({ id: 'heuristic2-v20', name: 'Heuristic 2.0 (before the defender fix)' });
     expect(findBot('heuristic2-v20')).toBe(heuristic2LegacyBot);

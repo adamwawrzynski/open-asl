@@ -100,6 +100,22 @@ export interface Heuristic2Params {
    */
   pAfvSupportRange: number;
   // --- end of vehicle support range ---
+  // --- play fixes (fix-heuristic2-play-defects) ---
+  // Each is a number (0 or 1) rather than a boolean so the parameter set keeps one kind of tunable for the optimiser.
+  // 0 = the behaviour of Heuristic 2.1 (every existing bot keeps its decisions bit for bit); 1 = the fix. Never searched.
+  /** 1: a Control target hex held only by vehicles does not count as held (a vehicle gains no building Control), so infantry keep it as a goal; 0: as before. */
+  fixVehicleInTarget: number;
+  /** 1: a `losFp` leaf demands as many MANEUVER stacks as the missing firepower needs and takes only goal hexes within the stack's normal range; 0: as before. */
+  fixLosFp: number;
+  /** 1: an attack on a Location in Melee never counts own units as targets and subtracts the expected own loss from its value; 0: as before. */
+  fixOwnMeleeFire: number;
+  /** 1: vehicle targets of weapons that cannot harm them (small arms, machine guns) score 0; 0: as before. */
+  fixSmallArmsVsVehicles: number;
+  /** 1: at a Close Combat declaration every own unit the rules allow to attack declares the attack, whatever its role; 0: only MANEUVER units on goal hexes. */
+  fixCcAttack: number;
+  /** 1: a defender against area-clearing conditions (verb `clear`) holds with the condition's area hexes as goal hexes; 0: as before. */
+  fixClearPosture: number;
+  // --- end of play fixes ---
   // booleans
   /** Advance into Close Combat. */
   useCcAdvance: boolean;
@@ -150,6 +166,14 @@ export const DEFAULT_PARAMS2: Heuristic2Params = {
   // --- vehicle support range (Task 8 fix round) ---
   pAfvSupportRange: 5,
   // --- end of vehicle support range ---
+  // --- play fixes (fix-heuristic2-play-defects) ---
+  fixVehicleInTarget: 0,
+  fixLosFp: 0,
+  fixOwnMeleeFire: 0,
+  fixSmallArmsVsVehicles: 0,
+  fixCcAttack: 0,
+  fixClearPosture: 0,
+  // --- end of play fixes ---
   useCcAdvance: true,
   vehiclesEnter: true,
   secretLengthLongest: true,

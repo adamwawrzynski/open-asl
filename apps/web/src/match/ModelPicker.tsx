@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { BOT_CHOICES, REMOTE_PREFIX, checkEndpointUrl, findBot, registeredBots, remoteBot, type BotRuntime } from '@asl/bots';
 import { scenarioById } from '@asl/content';
+import { botLabel } from '../ai/bots';
 import { adoptRemoteBot, connectManifest, rememberEndpoint, restoreRemoteBots } from '../ai/remoteBots';
 import { useLevelSetup } from '../ai/levelSetup';
 import { levelsFor, resolveLevel, withheldFor } from '../ai/levels';
@@ -126,7 +127,7 @@ export function ModelPicker({ value, onChange, side, scenarioId, levelId, onLeve
         <optgroup label="Built in">
           {BOT_CHOICES.filter((b) => withheldFor(b.id, levelSetup) === undefined).map((b) => (
             <option key={b.id} value={b.id} disabled={unavailable(b.id)}>
-              {b.name}
+              {botLabel(b)}
               {unavailable(b.id) ? ' (not for this scenario)' : ''}
             </option>
           ))}
