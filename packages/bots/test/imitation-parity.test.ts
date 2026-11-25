@@ -134,6 +134,10 @@ if (process.env['UPDATE_PARITY'] === '1') {
       expect(Math.max(...turns)).toBeGreaterThanOrEqual(4);
       const types = new Set(decisions.flatMap((d) => d.candidates.map((c) => c.type)));
       expect(types.size).toBeGreaterThanOrEqual(15);
+      // every action type that occurs in the 14 games is in the fixture (the generator adds the missing ones): the exact set, as indices into ACTION_TYPES
+      expect([...types].sort((x, y) => x - y)).toEqual([
+        2, 4, 5, 7, 8, 9, 10, 14, 15, 16, 17, 18, 19, 20, 21, 24, 25, 30, 31, 32, 34, 35, 36, 39, 41, 44, 45, 46, 48, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
+      ]);
       for (const t of types) expect(Number.isInteger(t) && t >= 0 && t < ACTION_TYPES.length).toBe(true);
     });
 
@@ -154,6 +158,11 @@ if (process.env['UPDATE_PARITY'] === '1') {
       expect(logitsDoc.decisionsSha256).toBe(createHash('sha256').update(read('decisions.json')).digest('hex'));
       expect(logitsDoc.count).toBe(decisions.length);
       expect(py.map((r) => r.length)).toEqual(decisions.map((d) => d.candidates.length));
+    });
+
+    it('[IMP-003] config.json is the configuration the model was trained with (its provenance.config)', () => {
+      const raw = JSON.parse(read('model.json').toString('utf8')) as { provenance: { config: unknown } };
+      expect(JSON.parse(read('config.json').toString('utf8'))).toEqual(raw.provenance.config);
     });
 
     it('[IMP-003] the fixture is not degenerate: every normalised input and every logit is below 1e3 in magnitude', () => {
@@ -259,10 +268,15 @@ if (process.env['UPDATE_PARITY'] === '1') {
       const before = tensors().map((t) => t.slice());
       const norm = JSON.stringify(model.normalization);
       for (const d of decisions) {
+        // the context, the candidates array and every {typeIndex, numeric} wrapper handed to scoreCandidates are frozen too
         const frozen = deepFreeze(structuredClone(d)); // writing to a frozen input throws in strict mode (modules are strict)
-        const one = score(frozen);
-        const two = score(frozen);
-        expect(new Float64Array(two).buffer).toEqual(new Float64Array(one).buffer);
+        const ctx = frozen.context;
+        const cands = deepFreeze(frozen.candidates.map((c) => ({ typeIndex: c.type, numeric: c.numeric })));
+        const one = scoreCandidates(ctx, cands, model);
+        const two = scoreCandidates(ctx, cands, model);
+        // bit patterns (not `toEqual` on ArrayBuffers, which does not compare bytes): -0 / 0 and every NaN payload are told apart
+        expect(Buffer.compare(Buffer.from(new Float64Array(two).buffer), Buffer.from(new Float64Array(one).buffer))).toBe(0);
+        expect(two.every((x, i) => Object.is(x, one[i]))).toBe(true);
         expect(JSON.stringify(frozen)).toBe(JSON.stringify(d));
       }
       tensors().forEach((t, i) => expect(t).toEqual(before[i]));
