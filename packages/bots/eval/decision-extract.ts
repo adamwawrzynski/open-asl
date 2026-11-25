@@ -6,6 +6,8 @@
  * action in the legal list, found by `actionKey`. The output is separate from the value rows of `value-extract.ts`.
  * The dataset writer and reader are not here.
  */
+import { readFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
 import { MIRROR } from '@asl/engine';
 import type { SideId } from '@asl/engine';
 import { SEARCH_SCENARIOS, isSearchScenario } from '../src/search/scenarios';
@@ -13,6 +15,26 @@ import { actionKey, candidateFeatures, contextFeatures, decisionSample } from '.
 import type { CandidateFeatures } from '../src/imitation';
 import { replayVerified } from './gate-extract';
 import type { GateRecord } from './gate-extract';
+
+/**
+ * A record as the extractor reads it: a `GateRecord` whose seats also carry the `paramsHash` of the arena record (the gate reader
+ * drops it; a `GateRecord` is assignable, its seats then have no hash and never match a teacher).
+ */
+export interface DecisionRecord extends Omit<GateRecord, 'bots'> {
+  bots: Record<string, { id: string; paramsHash?: string }>;
+}
+
+/** The teacher: the bot id AND the params hash of its seat (every mcts2 budget and value model has the id `mcts2`). */
+export interface TeacherId {
+  id: string;
+  paramsHash: string;
+}
+
+/** One (id, paramsHash) pair seen on a seat whose id is the teacher id. */
+export interface TeacherSeen {
+  id: string;
+  paramsHash: string | null;
+}
 
 /** The sample of one teacher decision, the interface of the dataset writer. */
 export interface DecisionRow {
@@ -54,12 +76,16 @@ export interface ExtractResult {
   counts: GameCounts;
   /** Why the game gave no samples (a game is excluded as a whole), else null. */
   excluded: { reason: string } | null;
+  /** The (id, paramsHash) pairs on this record's seats whose id is the teacher id, sorted by hash (whatever the game's fate). */
+  teacherSeen: TeacherSeen[];
 }
 
 /** The exclusion reasons (each counted under its own name); replay failures keep the reason of `replayVerified`. */
 export const EXCLUDE_SCENARIO = 'not a search scenario';
 export const EXCLUDE_SEAT = 'pass or random seat';
 export const EXCLUDE_NO_TEACHER = 'no teacher seat';
+export const EXCLUDE_PARAMS = 'teacher params mismatch';
+export const EXCLUDE_BOTH_TEACHER = 'both seats teacher';
 export const EXCLUDE_NO_WINNER = 'no winner';
 export const EXCLUDE_CHECKPOINT = 'checkpoint mismatch';
 export const EXCLUDE_NOT_LEGAL = 'chosen not legal';
@@ -69,34 +95,41 @@ export const EXCLUDE_KEY_COLLISION = 'key collision';
 const UNDECIDED_BOTS: ReadonlySet<string> = new Set(['random', 'pass']);
 
 export interface ExtractOptions {
-  /** The bot id of the teacher seat (the id recorded in `record.bots`). */
-  teacherId: string;
+  /** The teacher seat is the seat whose recorded bot id AND `paramsHash` match. */
+  teacher: TeacherId;
   /** Test seam: the decision sample function (default: unit A's `decisionSample`). */
   sampler?: typeof decisionSample;
 }
 
 /** The record's seed without a trailing `MIRROR` suffix, and whether the game is the mirrored variant (flag or suffix). */
-function seedParts(rec: GateRecord): { baseSeed: string; mirror: boolean } {
+function seedParts(rec: DecisionRecord): { baseSeed: string; mirror: boolean } {
   const suffixed = rec.seed.endsWith(MIRROR);
   return { baseSeed: suffixed ? rec.seed.slice(0, -MIRROR.length) : rec.seed, mirror: rec.mirror || suffixed };
 }
 
-function excludedResult(reason: string): ExtractResult {
-  return { samples: [], counts: { games: 1, samples: 0, forced: 0, chosenNotLegal: reason === EXCLUDE_NOT_LEGAL ? 1 : 0 }, excluded: { reason } };
+function excludedResult(reason: string, teacherSeen: TeacherSeen[]): ExtractResult {
+  return { samples: [], counts: { games: 1, samples: 0, forced: 0, chosenNotLegal: reason === EXCLUDE_NOT_LEGAL ? 1 : 0 }, excluded: { reason }, teacherSeen };
 }
 
 /**
  * Replays one record and returns the samples of the decisions of the teacher seat (the seat whose bot id is `opts.teacherId`)
  * that had more than one legal action, or why the game gives none. Pure and deterministic.
  */
-export function extractDecisions(rec: GateRecord, opts: ExtractOptions): ExtractResult {
-  if (!isSearchScenario(rec.scenarioId)) return excludedResult(EXCLUDE_SCENARIO);
+export function extractDecisions(rec: DecisionRecord, opts: ExtractOptions): ExtractResult {
   const seats = Object.entries(rec.bots);
-  if (seats.some(([, b]) => UNDECIDED_BOTS.has(b.id))) return excludedResult(EXCLUDE_SEAT);
-  const teacherSides = new Set<SideId>(seats.filter(([, b]) => b.id === opts.teacherId).map(([s]) => s));
-  if (teacherSides.size === 0) return excludedResult(EXCLUDE_NO_TEACHER);
+  const sameId = seats.filter(([, b]) => b.id === opts.teacher.id);
+  const teacherSeen: TeacherSeen[] = [...new Set(sameId.map(([, b]) => b.paramsHash ?? ''))].sort().map((h) => ({ id: opts.teacher.id, paramsHash: h === '' ? null : h }));
+  const exclude = (reason: string): ExtractResult => excludedResult(reason, teacherSeen);
+  if (!isSearchScenario(rec.scenarioId)) return exclude(EXCLUDE_SCENARIO);
+  if (seats.some(([, b]) => UNDECIDED_BOTS.has(b.id))) return exclude(EXCLUDE_SEAT);
+  if (sameId.length === 0) return exclude(EXCLUDE_NO_TEACHER);
+  // The id alone does not tell the teacher (every mcts2 budget has the id mcts2): any seat with the id and another hash excludes the game.
+  if (sameId.some(([, b]) => b.paramsHash !== opts.teacher.paramsHash)) return exclude(EXCLUDE_PARAMS);
+  // Only one seat is learned from: a game of the teacher against itself (or against an identical spec) is not teacher against H2.
+  if (sameId.length > 1) return exclude(EXCLUDE_BOTH_TEACHER);
+  const teacherSides = new Set<SideId>(sameId.map(([s]) => s));
   const winner = rec.result?.winner;
-  if (rec.capped || !rec.result || winner === null || winner === undefined) return excludedResult(EXCLUDE_NO_WINNER);
+  if (rec.capped || !rec.result || winner === null || winner === undefined) return exclude(EXCLUDE_NO_WINNER);
 
   const sampler = opts.sampler ?? decisionSample;
   const { baseSeed, mirror } = seedParts(rec);
@@ -132,9 +165,9 @@ export function extractDecisions(rec: GateRecord, opts: ExtractOptions): Extract
     });
   });
   // A problem found while replaying wins over the verdict of the replay, which it usually causes (an illegal action is rejected next).
-  if (found.problem !== null) return excludedResult(found.problem);
-  if (replayed !== null) return excludedResult(replayed);
-  return { samples, counts: { games: 1, samples: samples.length, forced, chosenNotLegal: 0 }, excluded: null };
+  if (found.problem !== null) return exclude(found.problem);
+  if (replayed !== null) return exclude(replayed);
+  return { samples, counts: { games: 1, samples: samples.length, forced, chosenNotLegal: 0 }, excluded: null, teacherSeen };
 }
 
 /** The numbers of a set of records (one scenario, or all). */
@@ -151,6 +184,8 @@ export interface ScenarioCounts {
 
 export interface DecisionOutput {
   samples: DecisionRow[];
+  /** Every (id, paramsHash) pair seen on seats with the teacher id, with the number of records, sorted by hash: the dataset manifest prints it. */
+  teacherSeen: (TeacherSeen & { games: number })[];
   total: ScenarioCounts;
   /** Keys: the 14 `SEARCH_SCENARIOS` in their order (all present, zeros when not seen), then the other scenarios seen, sorted. */
   perScenario: Record<string, ScenarioCounts>;
@@ -159,12 +194,19 @@ export interface DecisionOutput {
 const emptyCounts = (): ScenarioCounts => ({ games: 0, used: 0, samples: 0, forced: 0, excluded: {} });
 
 /** Extracts `records` in the order given. Deterministic: samples in record order, decision order within a game. */
-export function extractAll(records: Iterable<GateRecord>, opts: ExtractOptions): DecisionOutput {
+export function extractAll(records: Iterable<DecisionRecord>, opts: ExtractOptions): DecisionOutput {
   const samples: DecisionRow[] = [];
   const total = emptyCounts();
   const seen = new Map<string, ScenarioCounts>();
+  const pairs = new Map<string, TeacherSeen & { games: number }>();
   for (const rec of records) {
     const out = extractDecisions(rec, opts);
+    for (const t of out.teacherSeen) {
+      const k = t.paramsHash ?? '';
+      const p = pairs.get(k) ?? { ...t, games: 0 };
+      p.games++;
+      pairs.set(k, p);
+    }
     let sc = seen.get(rec.scenarioId);
     if (!sc) seen.set(rec.scenarioId, (sc = emptyCounts()));
     for (const c of [total, sc]) {
@@ -182,5 +224,28 @@ export function extractAll(records: Iterable<GateRecord>, opts: ExtractOptions):
   const perScenario: Record<string, ScenarioCounts> = {};
   const ids = [...SEARCH_SCENARIOS, ...[...seen.keys()].filter((id) => !isSearchScenario(id)).sort()];
   for (const id of ids) perScenario[id] = seen.get(id) ?? emptyCounts();
-  return { samples, total, perScenario };
+  const teacherSeen = [...pairs.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, p]) => p);
+  return { samples, teacherSeen, total, perScenario };
+}
+
+/** Reads one gzip JSONL record file of the arena, keeping what the extractor needs (the seats with their `paramsHash`; the heavy fields are dropped). */
+export function* readDecisionRecords(path: string): Generator<DecisionRecord> {
+  const text = gunzipSync(readFileSync(path)).toString('utf8');
+  for (const line of text.split('\n')) {
+    if (line === '') continue;
+    const r = JSON.parse(line) as DecisionRecord & Record<string, unknown>;
+    yield {
+      key: r.key,
+      scenarioId: r.scenarioId,
+      seed: r.seed,
+      mirror: r.mirror,
+      los: r.los,
+      balance: r.balance,
+      bots: Object.fromEntries(Object.entries(r.bots).map(([s, b]) => [s, { id: b.id, paramsHash: b.paramsHash }])),
+      actions: r.actions,
+      checkpoints: r.checkpoints,
+      result: r.result,
+      capped: r.capped,
+    };
+  }
 }

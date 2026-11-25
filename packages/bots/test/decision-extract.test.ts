@@ -5,7 +5,11 @@ import type { Action, Engine, GameState } from '@asl/engine';
 import { redactState } from '@asl/rules';
 import { rngFor } from '../src';
 import { CONTEXT_FEATURE_NAMES, CANDIDATE_FEATURE_NAMES, actionKey, candidateFeatures, contextFeatures, decisionSample } from '../src/imitation';
-import type { GateRecord } from '../eval/gate-extract';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { gzipSync } from 'node:zlib';
+import type { DecisionRecord } from '../eval/decision-extract';
 import {
   EXCLUDE_CHECKPOINT,
   EXCLUDE_KEY_COLLISION,
@@ -14,8 +18,11 @@ import {
   EXCLUDE_NO_WINNER,
   EXCLUDE_SCENARIO,
   EXCLUDE_SEAT,
+  EXCLUDE_BOTH_TEACHER,
+  EXCLUDE_PARAMS,
   extractAll,
   extractDecisions,
+  readDecisionRecords,
 } from '../eval/decision-extract';
 
 /** Plays a game with a seeded random driver to its end and keeps every state (the harness of the R4 value tests). */
@@ -39,18 +46,18 @@ function playRandom(id: string, seed: string, mirror = false, cap = 4000): { eng
 }
 
 /** A record as the arena writes it: the seat of `sides[0]` is labelled `teacher` and the other `heuristic2`, the game is played by the seeded random driver. */
-function recordOf(id: string, seed: string, over: Partial<GateRecord> = {}): { rec: GateRecord; engine: Engine; states: GameState[]; sides: string[] } {
+function recordOf(id: string, seed: string, over: Partial<DecisionRecord> = {}): { rec: DecisionRecord; engine: Engine; states: GameState[]; sides: string[] } {
   const mirror = over.mirror ?? false;
   const { engine, states, actions } = playRandom(id, seed, mirror);
   const last = states[states.length - 1]!;
   const sides = scenarioById(id)!.sides.map((s) => s.side);
-  const rec: GateRecord = {
+  const rec: DecisionRecord = {
     key: `key-${id}-${seed}-${mirror ? 'm' : 'p'}`,
     scenarioId: id,
     seed,
     mirror,
     los: 'grid',
-    bots: { [sides[0]!]: { id: 'teacher' }, [sides[1]!]: { id: 'heuristic2' } },
+    bots: { [sides[0]!]: { id: 'teacher', paramsHash: 'h-teacher' }, [sides[1]!]: { id: 'heuristic2', paramsHash: 'h-h2' } },
     actions,
     checkpoints: [{ seq: last.seq, hash: hashValue(last) }],
     result: last.result,
@@ -60,8 +67,8 @@ function recordOf(id: string, seed: string, over: Partial<GateRecord> = {}): { r
   return { rec, engine, states, sides };
 }
 
-const OPTS = { teacherId: 'teacher' };
-const REASONS = [EXCLUDE_SCENARIO, EXCLUDE_SEAT, EXCLUDE_NO_TEACHER, EXCLUDE_NO_WINNER, EXCLUDE_CHECKPOINT, EXCLUDE_NOT_LEGAL, EXCLUDE_KEY_COLLISION];
+const OPTS = { teacher: { id: 'teacher', paramsHash: 'h-teacher' } };
+const REASONS = [EXCLUDE_BOTH_TEACHER, EXCLUDE_PARAMS, EXCLUDE_SCENARIO, EXCLUDE_SEAT, EXCLUDE_NO_TEACHER, EXCLUDE_NO_WINNER, EXCLUDE_CHECKPOINT, EXCLUDE_NOT_LEGAL, EXCLUDE_KEY_COLLISION];
 
 describe('[IMD-003] one sample per non-forced teacher decision', () => {
   const { rec, engine, states, sides } = recordOf('sk-s7', 'imd3-a');
@@ -127,7 +134,7 @@ describe('[IMD-003] only the teacher seat', () => {
 
   it('[IMD-003] no sample comes from the other seat, and the two labellings split the decisions of the game', () => {
     const a = extractDecisions(rec, OPTS);
-    const flipped: GateRecord = { ...rec, bots: { [sides[0]!]: { id: 'heuristic2' }, [sides[1]!]: { id: 'teacher' } } };
+    const flipped: DecisionRecord = { ...rec, bots: { [sides[0]!]: { id: 'heuristic2', paramsHash: 'h-h2' }, [sides[1]!]: { id: 'teacher', paramsHash: 'h-teacher' } } };
     const b = extractDecisions(flipped, OPTS);
     expect(a.samples.length).toBeGreaterThan(0);
     expect(b.samples.length).toBeGreaterThan(0);
@@ -140,7 +147,7 @@ describe('[IMD-003] only the teacher seat', () => {
   });
 
   it('[IMD-003] a record without the teacher seat is excluded under its own reason', () => {
-    const out = extractDecisions(rec, { teacherId: 'nobody' });
+    const out = extractDecisions(rec, { teacher: { id: 'nobody', paramsHash: 'h-teacher' } });
     expect(out.samples).toEqual([]);
     expect(out.excluded).toEqual({ reason: EXCLUDE_NO_TEACHER });
     expect(out.counts).toEqual({ games: 1, samples: 0, forced: 0, chosenNotLegal: 0 });
@@ -192,12 +199,12 @@ describe('[IMD-003] a recorded action that is not legal excludes the game', () =
 
 describe('[IMD-003] exclusions are counted under their own reason', () => {
   const { rec, sides } = recordOf('sk-s7', 'imd3-d');
-  const withBots = (a: string, b: string): GateRecord => ({ ...rec, bots: { [sides[0]!]: { id: a }, [sides[1]!]: { id: b } } });
-  const cases: [string, GateRecord, string][] = [
+  const withBots = (a: string, b: string): DecisionRecord => ({ ...rec, bots: { [sides[0]!]: { id: a, paramsHash: `h-${a}` }, [sides[1]!]: { id: b, paramsHash: `h-${b}` } } });
+  const cases: [string, DecisionRecord, string][] = [
     ['pass seat', withBots('teacher', 'pass'), EXCLUDE_SEAT],
     ['random seat', withBots('random', 'teacher'), EXCLUDE_SEAT],
     ['scenario outside the 14', { ...rec, scenarioId: 'sk-s17' }, EXCLUDE_SCENARIO],
-    ['draw', { ...rec, result: { winner: null, reason: 'draw' } } as GateRecord, EXCLUDE_NO_WINNER],
+    ['draw', { ...rec, result: { winner: null, reason: 'draw' } } as DecisionRecord, EXCLUDE_NO_WINNER],
     ['capped', { ...rec, result: null, capped: true }, EXCLUDE_NO_WINNER],
     ['mismatching checkpoint', { ...rec, checkpoints: [{ seq: rec.checkpoints[0]!.seq, hash: 'deadbeef' }] }, EXCLUDE_CHECKPOINT],
   ];
@@ -264,5 +271,73 @@ describe('[IMD-003] determinism', () => {
     const second = JSON.stringify(extractAll([a, b], OPTS));
     expect(second).toBe(first);
     expect(first.length).toBeGreaterThan(1000);
+  });
+});
+
+describe('[IMD-003] who the teacher is: both seats, and the params hash', () => {
+  const { rec, sides } = recordOf('sk-s7', 'imd3-f');
+  const bots = (a: [string, string | undefined], b: [string, string | undefined]): DecisionRecord => ({
+    ...rec,
+    bots: { [sides[0]!]: { id: a[0], paramsHash: a[1] }, [sides[1]!]: { id: b[0], paramsHash: b[1] } },
+  });
+
+  it('[IMD-003] a game in which both seats are the teacher (same id and hash) is excluded under both seats teacher: no samples, no opponent decisions learned', () => {
+    const out = extractDecisions(bots(['teacher', 'h-teacher'], ['teacher', 'h-teacher']), OPTS);
+    expect(out.samples).toEqual([]);
+    expect(out.excluded).toEqual({ reason: EXCLUDE_BOTH_TEACHER });
+    expect(out.counts).toEqual({ games: 1, samples: 0, forced: 0, chosenNotLegal: 0 });
+    expect(out.teacherSeen).toEqual([{ id: 'teacher', paramsHash: 'h-teacher' }]);
+  });
+
+  it('[IMD-003] the right id and hash gives samples, and the pairs seen hold that one pair', () => {
+    const out = extractDecisions(rec, OPTS);
+    expect(out.excluded).toBeNull();
+    expect(out.samples.length).toBeGreaterThan(0);
+    expect(out.teacherSeen).toEqual([{ id: 'teacher', paramsHash: 'h-teacher' }]);
+  });
+
+  it('[IMD-003] the teacher id with another params hash is excluded under teacher params mismatch, and the pair seen is listed', () => {
+    const out = extractDecisions(bots(['teacher', 'h-other'], ['heuristic2', 'h-h2']), OPTS);
+    expect(out.samples).toEqual([]);
+    expect(out.excluded).toEqual({ reason: EXCLUDE_PARAMS });
+    expect(out.teacherSeen).toEqual([{ id: 'teacher', paramsHash: 'h-other' }]);
+    // a record without any hash is a mismatch too
+    expect(extractDecisions(bots(['teacher', undefined], ['heuristic2', 'h-h2']), OPTS).excluded).toEqual({ reason: EXCLUDE_PARAMS });
+  });
+
+  it('[IMD-003] the teacher against the same id with other params (mcts2 at another budget) is excluded as a params mismatch, not learned from either seat', () => {
+    const out = extractDecisions(bots(['teacher', 'h-teacher'], ['teacher', 'h-other']), OPTS);
+    expect(out.samples).toEqual([]);
+    expect(out.excluded).toEqual({ reason: EXCLUDE_PARAMS });
+    expect(out.teacherSeen).toEqual([
+      { id: 'teacher', paramsHash: 'h-other' },
+      { id: 'teacher', paramsHash: 'h-teacher' },
+    ]);
+  });
+
+  it('[IMD-003] the aggregate lists every (id, paramsHash) pair seen on seats with the teacher id, with the number of games, and counts the new reasons', () => {
+    const records = [rec, bots(['teacher', 'h-other'], ['heuristic2', 'h-h2']), bots(['teacher', 'h-teacher'], ['teacher', 'h-teacher']), bots(['heuristic2', 'h-h2'], ['pass', 'h-pass'])];
+    const agg = extractAll(records, OPTS);
+    expect(agg.teacherSeen).toEqual([
+      { id: 'teacher', paramsHash: 'h-other', games: 1 },
+      { id: 'teacher', paramsHash: 'h-teacher', games: 2 },
+    ]);
+    expect(agg.total.used).toBe(1);
+    expect(agg.total.excluded).toEqual({ [EXCLUDE_PARAMS]: 1, [EXCLUDE_BOTH_TEACHER]: 1, [EXCLUDE_SEAT]: 1 });
+  });
+
+  it('[IMD-003] the reader keeps the params hash of each seat (the gate reader drops it)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'imd3-'));
+    try {
+      const raw = { ...rec, bots: { [sides[0]!]: { id: 'teacher', version: '1', name: 'T', paramsHash: 'h-teacher', params: { a: 1 } }, [sides[1]!]: { id: 'heuristic2', paramsHash: 'h-h2' } }, trajectory: [1, 2, 3] };
+      const file = join(dir, 'games-0001.jsonl.gz');
+      writeFileSync(file, gzipSync(JSON.stringify(raw) + '\n'));
+      const [r] = [...readDecisionRecords(file)];
+      expect(r!.bots).toEqual({ [sides[0]!]: { id: 'teacher', paramsHash: 'h-teacher' }, [sides[1]!]: { id: 'heuristic2', paramsHash: 'h-h2' } });
+      expect(r!.actions).toEqual(rec.actions);
+      expect(extractDecisions(r!, OPTS).excluded).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
