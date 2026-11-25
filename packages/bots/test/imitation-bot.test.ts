@@ -3,7 +3,7 @@ import { scenarioById } from '@asl/content';
 import type { Action, SideId } from '@asl/engine';
 import { heuristic2Bot, makeHeuristic2Bot, rngFor } from '../src';
 import type { BotChoose, BotRuntime } from '../src';
-import { loadImitationModel, makeImitationBot, scoreCandidates } from '../src/imitation';
+import { contextFeatures, loadImitationModel, makeImitationBot, scoreCandidates } from '../src/imitation';
 import type { ImitationBot, ImitationRuntime } from '../src/imitation';
 import type { SearchSession } from '../src/search/stats';
 import { SEARCH_SCENARIOS } from '../src/search/scenarios';
@@ -125,16 +125,13 @@ describe('[IMP-004] the imit bot: a legal answer in a search scenario', () => {
       return scoreCandidates(ctx, cands, model);
     };
     const { bot, answers, sessions } = recording(makeImitationBot({ model: seeded }, { score }));
-    let decisions = 0;
     for (const seed of ['imit-a', 'imit-b', 'imit-c']) {
       const rec = await play(bot, 'sk-s7', seed, 400);
       expect(rec.steps).toBeGreaterThan(0);
       if (answers.length >= 200) break;
-      decisions = answers.length;
     }
     expect(answers.length).toBeGreaterThanOrEqual(200);
     for (const { legal, action } of answers) expect(legal.includes(action)).toBe(true);
-    expect(decisions).toBeLessThanOrEqual(answers.length);
     // some decisions were really scored, and the bot never searched or fell back
     expect(scored).toBeGreaterThan(0);
     const stats = sessions.map((s) => s.stats());
@@ -342,17 +339,34 @@ describe('[IMP-004] the imit bot: fall-back to Heuristic 2', () => {
 });
 
 describe('[IMP-004] the imit bot: a failure becomes Heuristic 2 with counters', () => {
+  const FAIL_BASE = { pAllInTurns: 4 };
+
+  /** What Heuristic 2 (with FAIL_BASE) plays for `p`, from a fresh session with the same randomness as `requestOf(p)`. */
+  async function h2Plays(p: Position): Promise<Action> {
+    const h2 = await makeHeuristic2Bot(FAIL_BASE).start({ scenario: scenarioById('sk-s7')!, side: p.side, engine: p.engine, seed: 'imit-req' });
+    return h2.choose(requestOf(p));
+  }
+
+  /**
+   * A mid-game position of sk-s7 at which Heuristic 2 does NOT play the first legal action (the first decision of a game is one where it
+   * does, so a fall-back that merely played legal[0] would pass there). The guard makes the premise fail loudly if it ever rots.
+   */
+  async function midGamePosition(): Promise<{ p: Position; expected: Action }> {
+    for (const p of await positions('sk-s7', 40)) {
+      const expected = await h2Plays(p);
+      if (expected !== p.legal[0]) return { p, expected };
+    }
+    throw new Error('no position of sk-s7 where Heuristic 2 plays something other than the first legal action');
+  }
+
   async function failing(runtime: ImitationRuntime, mutate?: (req: BotChoose) => BotChoose) {
-    const [p] = await positions('sk-s7', 1);
-    const base = { pAllInTurns: 4 };
-    const bot = makeImitationBot({ model: seeded, base }, runtime);
-    const s = await sessionAt(bot, p!);
-    const req = mutate ? mutate(requestOf(p!)) : requestOf(p!);
-    const action = await s.choose(req);
-    // what Heuristic 2 plays for the same request, from a fresh session with the same randomness
-    const h2 = await makeHeuristic2Bot(base).start({ scenario: scenarioById('sk-s7')!, side: p!.side, engine: p!.engine, seed: 'imit-req' });
-    const expected = await h2.choose(requestOf(p!));
-    return { action, expected, s, p: p! };
+    const { p, expected } = await midGamePosition();
+    expect(p.legal.length).toBeGreaterThanOrEqual(2);
+    expect(expected).not.toBe(p.legal[0]); // the premise: a fall-back to legal[0] would be told from Heuristic 2
+    const bot = makeImitationBot({ model: seeded, base: FAIL_BASE }, runtime);
+    const s = await sessionAt(bot, p);
+    const action = await s.choose(mutate ? mutate(requestOf(p)) : requestOf(p));
+    return { action, expected, s, p };
   }
 
   it('[IMP-004] a scorer that throws: swallowedErrors 1, the message in lastError, the answer is the Heuristic 2 action', async () => {
@@ -384,22 +398,18 @@ describe('[IMP-004] the imit bot: a failure becomes Heuristic 2 with counters', 
     expect(s.stats().lastError).toMatch(/logits/);
   });
 
-  it('[IMP-004] a failure inside featurising (an unusable view) is counted and played by Heuristic 2 as well, and never an unhandled error', async () => {
-    const [p] = await positions('sk-s7', 1);
-    const bot = makeImitationBot({ model: seeded });
-    const s = await sessionAt(bot, p!);
-    const junk = { ...requestOf(p!), view: { ...p!.view, pieces: null } as never };
-    let outcome: 'answered' | 'threw' = 'answered';
-    let action: Action | undefined;
-    try {
-      action = await s.choose(junk);
-    } catch {
-      outcome = 'threw'; // Heuristic 2 itself may refuse the junk view; the error must then not be the featuriser's
-    }
+  it('[IMP-004] a failure inside featurising only (a view whose decision list is null: the featuriser throws, Heuristic 2 does not) is counted and answered by Heuristic 2', async () => {
+    const broken = (req: BotChoose): BotChoose => ({ ...req, view: { ...req.view, decisions: null } as never });
+    // the premise: the featuriser really throws on that view, and Heuristic 2 plays it without a problem
+    const probe = await midGamePosition();
+    const view = broken(requestOf(probe.p)).view;
+    expect(() => contextFeatures(view, probe.p.side, probe.p.engine)).toThrow();
+    const { action, expected, s, p } = await failing({}, broken);
+    expect(action).toEqual(expected);
+    expect(p.legal.includes(action)).toBe(true);
     const st = s.stats();
-    expect(st.swallowedErrors).toBe(1);
+    expect(st).toMatchObject({ decisions: 1, swallowedErrors: 1, fallbacks: 0, searches: 0 });
     expect(st.lastError).not.toBeNull();
-    if (outcome === 'answered') expect(p!.legal.includes(action!)).toBe(true);
   });
 
   it('[IMP-004] after a failure the next decision is scored normally again; wall time of a failed attempt is counted', async () => {
