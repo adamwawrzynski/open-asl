@@ -25,8 +25,8 @@ export function pickEvenly<T>(items: T[], n: number): T[] {
   return out;
 }
 
-/** `n` positions, evenly spread over the decisions with at least 2 legal actions of a seeded H2-vs-H2 game of the scenario (up to `stepCap` decisions). */
-export async function positions(id: string, n: number, opts: { seed?: string; stepCap?: number } = {}): Promise<Position[]> {
+/** EVERY decision with at least 2 legal actions of a seeded H2-vs-H2 game of the scenario (up to `stepCap` decisions), in play order. */
+export async function allPositions(id: string, opts: { seed?: string; stepCap?: number } = {}): Promise<Position[]> {
   const sc = scenarioById(id)!;
   const bots: Record<SideId, BotRuntime> = {};
   for (const s of sc.sides) bots[s.side] = heuristic2Bot;
@@ -41,7 +41,12 @@ export async function positions(id: string, n: number, opts: { seed?: string; st
     },
   });
   const { engine } = newGame(sc, opts.seed ?? 'imd', { los: 'grid' });
-  return pickEvenly(all, n).map((p) => ({ ...p, engine }));
+  return all.map((p) => ({ ...p, engine }));
+}
+
+/** `n` positions, evenly spread over the decisions with at least 2 legal actions of a seeded H2-vs-H2 game of the scenario (up to `stepCap` decisions). */
+export async function positions(id: string, n: number, opts: { seed?: string; stepCap?: number } = {}): Promise<Position[]> {
+  return pickEvenly(await allPositions(id, opts), n);
 }
 
 /**
