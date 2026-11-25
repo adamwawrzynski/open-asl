@@ -348,69 +348,96 @@ describe('[IMP-004] the imit bot: a failure becomes Heuristic 2 with counters', 
   }
 
   /**
-   * A mid-game position of sk-s7 at which Heuristic 2 does NOT play the first legal action (the first decision of a game is one where it
-   * does, so a fall-back that merely played legal[0] would pass there). The guard makes the premise fail loudly if it ever rots.
+   * Positions of sk-s7 at which Heuristic 2's pick is not at a fixed place of the legal list: its index is neither 0, nor the last, nor
+   * floor(length / 2), so a fall-back that played any of those fixed entries (or the first decision of a game, where H2 plays legal[0])
+   * would be told from Heuristic 2. At least `NEEDED` positions with distinct list lengths are required; the scan window is widened
+   * (never the guard weakened) until they are found. One scanned game is shared by all tests of this block.
    */
-  async function midGamePosition(): Promise<{ p: Position; expected: Action }> {
-    for (const p of await positions('sk-s7', 40)) {
-      const expected = await h2Plays(p);
-      if (expected !== p.legal[0]) return { p, expected };
-    }
-    throw new Error('no position of sk-s7 where Heuristic 2 plays something other than the first legal action');
+  const NEEDED = 3;
+  let cached: Promise<{ p: Position; expected: Action }[]> | undefined;
+  function qualifying(): Promise<{ p: Position; expected: Action }[]> {
+    cached ??= (async () => {
+      for (const window of [60, 120, 240]) {
+        const found: { p: Position; expected: Action }[] = [];
+        for (const p of await positions('sk-s7', window)) {
+          const expected = await h2Plays(p);
+          const at = p.legal.indexOf(expected);
+          const n = p.legal.length;
+          if (at <= 0 || at === n - 1 || at === Math.floor(n / 2)) continue;
+          if (found.some((f) => f.p.legal.length === n)) continue; // distinct list lengths, so distinct kinds of decision
+          found.push({ p, expected });
+          if (found.length === NEEDED + 1) break;
+        }
+        if (found.length >= NEEDED) return found;
+      }
+      throw new Error(`fewer than ${NEEDED} positions of sk-s7 where Heuristic 2 plays neither the first, the last nor the middle legal action`);
+    })();
+    return cached;
   }
 
-  async function failing(runtime: ImitationRuntime, mutate?: (req: BotChoose) => BotChoose) {
-    const { p, expected } = await midGamePosition();
-    expect(p.legal.length).toBeGreaterThanOrEqual(2);
-    expect(expected).not.toBe(p.legal[0]); // the premise: a fall-back to legal[0] would be told from Heuristic 2
-    const bot = makeImitationBot({ model: seeded, base: FAIL_BASE }, runtime);
-    const s = await sessionAt(bot, p);
-    const action = await s.choose(mutate ? mutate(requestOf(p)) : requestOf(p));
-    return { action, expected, s, p };
+  /** Runs one failing decision at each qualifying position; the premise is asserted per position. */
+  async function failing(runtime: () => ImitationRuntime, mutate?: (req: BotChoose) => BotChoose) {
+    const all = await qualifying();
+    expect(all.length).toBeGreaterThanOrEqual(NEEDED);
+    const out: { action: Action; expected: Action; s: SearchSession; p: Position }[] = [];
+    for (const { p, expected } of all) {
+      const at = p.legal.indexOf(expected);
+      expect(at).toBeGreaterThan(0);
+      expect(at).toBeLessThan(p.legal.length - 1);
+      expect(at).not.toBe(Math.floor(p.legal.length / 2));
+      const bot = makeImitationBot({ model: seeded, base: FAIL_BASE }, runtime());
+      const s = await sessionAt(bot, p);
+      const action = await s.choose(mutate ? mutate(requestOf(p)) : requestOf(p));
+      out.push({ action, expected, s, p });
+    }
+    return out;
   }
 
   it('[IMP-004] a scorer that throws: swallowedErrors 1, the message in lastError, the answer is the Heuristic 2 action', async () => {
-    const { action, expected, s, p } = await failing({
+    const results = await failing(() => ({
       score: () => {
         throw new Error('boom');
       },
-    });
-    expect(action).toEqual(expected);
-    expect(p.legal.includes(action)).toBe(true);
-    expect(s.stats()).toMatchObject({ decisions: 1, swallowedErrors: 1, lastError: 'boom', fallbacks: 0, searches: 0 });
-  });
+    }));
+    for (const { action, expected, s, p } of results) {
+      expect(action).toEqual(expected);
+      expect(p.legal.includes(action)).toBe(true);
+      expect(s.stats()).toMatchObject({ decisions: 1, swallowedErrors: 1, lastError: 'boom', fallbacks: 0, searches: 0 });
+    }
+  }, 120_000);
 
   it('[IMP-004] a non-finite logit (NaN, Infinity, -Infinity): the same, with a message that names it', async () => {
     for (const bad of [NaN, Infinity, -Infinity]) {
-      const { action, expected, s } = await failing({ score: (_c, cands) => cands.map((_, i) => (i === 1 ? bad : 0)) });
-      expect(action).toEqual(expected);
-      const st = s.stats();
-      expect(st.swallowedErrors).toBe(1);
-      expect(st.lastError).toMatch(/non-finite/);
-      expect(st.lastError).toContain(String(bad));
+      for (const { action, expected, s } of await failing(() => ({ score: (_c, cands) => cands.map((_, i) => (i === 1 ? bad : 0)) }))) {
+        expect(action).toEqual(expected);
+        const st = s.stats();
+        expect(st.swallowedErrors).toBe(1);
+        expect(st.lastError).toMatch(/non-finite/);
+        expect(st.lastError).toContain(String(bad));
+      }
     }
-  });
+  }, 120_000);
 
   it('[IMP-004] a scorer that returns the wrong number of logits is an error too', async () => {
-    const { action, expected, s } = await failing({ score: () => [1] });
-    expect(action).toEqual(expected);
-    expect(s.stats().swallowedErrors).toBe(1);
-    expect(s.stats().lastError).toMatch(/logits/);
-  });
+    for (const { action, expected, s } of await failing(() => ({ score: () => [1] }))) {
+      expect(action).toEqual(expected);
+      expect(s.stats().swallowedErrors).toBe(1);
+      expect(s.stats().lastError).toMatch(/logits/);
+    }
+  }, 120_000);
 
   it('[IMP-004] a failure inside featurising only (a view whose decision list is null: the featuriser throws, Heuristic 2 does not) is counted and answered by Heuristic 2', async () => {
     const broken = (req: BotChoose): BotChoose => ({ ...req, view: { ...req.view, decisions: null } as never });
     // the premise: the featuriser really throws on that view, and Heuristic 2 plays it without a problem
-    const probe = await midGamePosition();
-    const view = broken(requestOf(probe.p)).view;
-    expect(() => contextFeatures(view, probe.p.side, probe.p.engine)).toThrow();
-    const { action, expected, s, p } = await failing({}, broken);
-    expect(action).toEqual(expected);
-    expect(p.legal.includes(action)).toBe(true);
-    const st = s.stats();
-    expect(st).toMatchObject({ decisions: 1, swallowedErrors: 1, fallbacks: 0, searches: 0 });
-    expect(st.lastError).not.toBeNull();
-  });
+    for (const { p } of await qualifying()) expect(() => contextFeatures(broken(requestOf(p)).view, p.side, p.engine)).toThrow();
+    for (const { action, expected, s, p } of await failing(() => ({}), broken)) {
+      expect(action).toEqual(expected);
+      expect(p.legal.includes(action)).toBe(true);
+      const st = s.stats();
+      expect(st).toMatchObject({ decisions: 1, swallowedErrors: 1, fallbacks: 0, searches: 0 });
+      expect(st.lastError).not.toBeNull();
+    }
+  }, 120_000);
 
   it('[IMP-004] after a failure the next decision is scored normally again; wall time of a failed attempt is counted', async () => {
     const [p] = await positions('sk-s7', 1);
