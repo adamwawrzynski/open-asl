@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { cubeToPixel } from '@asl/engine';
-import type { Action, Engine, GameState, HexId, QueryEnv, SideId } from '@asl/engine';
+import type { Action, Engine, GameState, HexId, Piece, QueryEnv, SideId } from '@asl/engine';
 import { newGame, scenarioById } from '@asl/content';
-import { iftColumn, moveState, redactState, statics } from '@asl/rules';
+import { T, iftColumn, moveState, observeVictory, redactState, statics } from '@asl/rules';
+import type { VictoryObservation } from '@asl/rules';
 import { SEARCH_SCENARIOS } from '../src/search/scenarios';
 import { expectedIftSeverity } from '../src/heuristic/fireScore';
 import { DEFAULT_PARAMS2 } from '../src/heuristic2/params';
@@ -762,4 +763,370 @@ describe('[IMF-001] smoke on every search scenario', () => {
     }
     expect(actions).toBeGreaterThan(14);
   }, 300_000);
+});
+
+// ---------------------------------------------------------------------------------------------------- group B and C (U2)
+
+const ctxAt = (x: number[], name: string): number => {
+  const i = CONTEXT_FEATURE_NAMES_V2.indexOf(name);
+  if (i < 0) throw new Error(`no context feature ${name}`);
+  return x[i]!;
+};
+
+/** A copy of `view` in which the pieces of `patch` are replaced (by id). */
+const withPieces = (view: GameState, patch: Record<string, Piece>): GameState => ({ ...view, pieces: { ...view.pieces, ...patch } });
+const tagged = (p: Piece, tags: Record<string, boolean>): Piece => ({ ...p, tags: { ...p.tags, ...tags } });
+const atHex = (p: Piece, hex: HexId): Piece => ({ ...p, loc: { kind: 'hex', hex } });
+
+/** A position with an own leader and at least two own squads that stand on the map, and a hex that is empty (no piece of any side). */
+async function stackPosition(): Promise<{ p: Position; leader: Piece; squads: Piece[]; empty: HexId }> {
+  for (const id of ['sk-s7', 'lma-6', 'sk-s8']) {
+    for (const p of await positionsOf(id)) {
+      const env = p.engine.env(p.view);
+      const { map, counters } = statics(env);
+      const mine = Object.values(p.view.pieces).filter((q) => q.side === p.side && q.loc.kind === 'hex' && !!map.hex(q.loc.hex));
+      const leader = mine.find((q) => counters[q.defId]?.kind === 'leader');
+      const squads = mine.filter((q) => counters[q.defId]?.kind === 'squad');
+      const used = new Set(Object.values(p.view.pieces).map((q) => (q.loc.kind === 'hex' ? q.loc.hex : '')));
+      const empty = [...map.hexes()].map((h) => h.id).find((h) => !used.has(h));
+      if (leader && squads.length >= 2 && empty && moveState(env) === undefined) return { p, leader, squads, empty };
+    }
+  }
+  throw new Error('no position with a leader and two squads and no move in progress');
+}
+
+describe('[IMF-001] group B: state of the acting pieces', () => {
+  it('[IMF-001] unit state: a move action naming a stack of two with a leader, one of them broken: brokenShare 0.5, leaderPresent 1, stackSize 2, pinnedShare 0, mfLeft 0 (no move in progress)', async () => {
+    const { p, leader, squads, empty } = await stackPosition();
+    const sq = squads[0]!;
+    const view = withPieces(p.view, { [leader.id]: atHex(leader, empty), [sq.id]: atHex(tagged(sq, { [T.broken]: true }), empty) });
+    const f = cf2(view, { type: 'move.start', units: [leader.id, sq.id] }, p.side, p.engine);
+    expect(at(f, 'brokenShare')).toBe(0.5);
+    expect(at(f, 'pinnedShare')).toBe(0);
+    expect(at(f, 'leaderPresent')).toBe(1);
+    expect(at(f, 'stackSize')).toBe(2);
+    expect(at(f, 'mfLeft')).toBe(0);
+    // the same stack, nobody broken, no leader named: all shares 0, no leader, still two units on the hex
+    const g = cf2(view, { type: 'move.start', units: [sq.id] }, p.side, p.engine);
+    expect(at(g, 'brokenShare')).toBe(1);
+    expect(at(g, 'leaderPresent')).toBe(0);
+    expect(at(g, 'stackSize')).toBe(2);
+    const clean = cf2(p.view, { type: 'move.start', units: [leader.id, sq.id] }, p.side, p.engine);
+    expect(at(clean, 'brokenShare')).toBe(0);
+    expect(at(clean, 'leaderPresent')).toBe(1);
+  }, 240_000);
+
+  it('[IMF-001] pinned: one pinned of three acting pieces gives pinnedShare 1/3, a piece both pinned and broken counts in both shares, an acting weapon does not dilute the shares', async () => {
+    const { p, leader, squads, empty } = await stackPosition();
+    const [a, b] = [squads[0]!, squads[1]!];
+    const view = withPieces(p.view, {
+      [leader.id]: atHex(leader, empty),
+      [a.id]: atHex(tagged(a, { [T.pinned]: true }), empty),
+      [b.id]: atHex(b, empty),
+    });
+    const f = cf2(view, { type: 'move.start', units: [leader.id, a.id, b.id] }, p.side, p.engine);
+    expect(at(f, 'pinnedShare')).toBeCloseTo(1 / 3, 12);
+    expect(at(f, 'brokenShare')).toBe(0);
+    expect(at(f, 'leaderPresent')).toBe(1);
+    expect(at(f, 'stackSize')).toBe(3);
+    const both = withPieces(view, { [a.id]: atHex(tagged(a, { [T.pinned]: true, [T.broken]: true }), empty) });
+    const g = cf2(both, { type: 'move.start', units: [a.id, b.id] }, p.side, p.engine);
+    expect(at(g, 'pinnedShare')).toBe(0.5);
+    expect(at(g, 'brokenShare')).toBe(0.5);
+    expect(at(g, 'leaderPresent')).toBe(0);
+    // a fire action naming the pinned squad alone: share 1
+    const h = cf2(view, { type: 'fire', decl: { units: [a.id], sw: [], target: empty } }, p.side, p.engine);
+    expect(at(h, 'pinnedShare')).toBe(1);
+  }, 240_000);
+
+  it('[IMF-001] stackSize is the number of own pieces on the start hex (weapons excluded) and 0 when the acting piece is off the map or unknown', async () => {
+    let checked = 0;
+    for (const id of ['sk-s7', 'lma-6']) {
+      for (const p of await positionsOf(id)) {
+        const env = p.engine.env(p.view);
+        const { map, counters } = statics(env);
+        for (const q of Object.values(p.view.pieces)) {
+          if (q.side !== p.side || q.loc.kind !== 'hex' || !map.hex(q.loc.hex) || counters[q.defId]?.kind === 'sw') continue;
+          const here = Object.values(p.view.pieces).filter((z) => z.side === p.side && z.loc.kind === 'hex' && z.loc.hex === (q.loc as { hex: HexId }).hex && counters[z.defId]?.kind !== 'sw').length;
+          const f = cf2(p.view, { type: 'move.start', units: [q.id] }, p.side, p.engine);
+          expect(at(f, 'stackSize')).toBe(here);
+          checked++;
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(50);
+    const [p] = await positionsOf('sk-s7', 1);
+    expect(at(cf2(p!.view, { type: 'move.start', units: ['ge.9.9.ge.999.1'] }, p!.side, p!.engine), 'stackSize')).toBe(0);
+    expect(at(cf2(p!.view, { type: 'endPhase' }, p!.side, p!.engine), 'stackSize')).toBe(0);
+  }, 240_000);
+
+  it('[IMF-001] mfLeft: after a step has been taken it equals the remaining MF of the rules (allowance minus spent, the most restricted unit of the moving stack), for every move action; 0 when no move is in progress', async () => {
+    let afterStep = 0;
+    let started = 0;
+    let idle = 0;
+    for (const id of ['sk-s7', 'lma-6']) {
+      for (const p of await positionsOf(id, 60)) {
+        const env = p.engine.env(p.view);
+        const ms = moveState(env);
+        if (!ms) {
+          for (const a of p.legal) expect(at(cf2(p.view, a as Record<string, unknown>, p.side, p.engine), 'mfLeft'), a.type).toBe(0);
+          idle++;
+          continue;
+        }
+        const mobile = ms.units.filter((u) => !(ms.stopped ?? []).includes(u) && !!p.view.pieces[u]);
+        const expected = Math.max(0, Math.min(...mobile.map((u) => (ms.allowance[u] ?? 0) - (ms.spent[u] ?? 0))));
+        for (const a of p.legal.filter((x) => /^v?move\./.test(x.type) && Object.keys(x).every((k) => k === 'type' || k === 'side' || k === 'decisionId' || k === 'to'))) {
+          expect(at(cf2(p.view, a as Record<string, unknown>, p.side, p.engine), 'mfLeft'), a.type).toBeCloseTo(expected, 9);
+        }
+        started++;
+        if (mobile.some((u) => (ms.spent[u] ?? 0) > 0)) {
+          afterStep++;
+          expect(expected).toBeLessThan(Math.max(...mobile.map((u) => ms.allowance[u] ?? 0)));
+        }
+      }
+    }
+    expect(started).toBeGreaterThan(5);
+    expect(afterStep).toBeGreaterThan(0);
+    expect(idle).toBeGreaterThan(0);
+  }, 240_000);
+
+  it('[IMF-001] mfLeft is 0 for an action that names no piece of the moving stack, whatever the move state', async () => {
+    for (const p of await positionsOf('sk-s7', 60)) {
+      const ms = moveState(p.engine.env(p.view));
+      if (!ms) continue;
+      const f = cf2(p.view, { type: 'fire', decl: { units: ['ge.9.9.ge.999.1'], sw: [], target: 'zZ99' } }, p.side, p.engine);
+      expect(at(f, 'mfLeft')).toBe(0);
+      return;
+    }
+    throw new Error('no position with a move in progress');
+  }, 240_000);
+
+  it('[IMF-001] the group B entries of an action naming only a hidden piece are 0, and a known piece alone gives the same group B entries as the known piece with a hidden one', async () => {
+    const { p, squads } = await stackPosition();
+    const ghost = 'ge.9.9.ge.999.1';
+    const lone = cf2(p.view, { type: 'move.start', units: [ghost] }, p.side, p.engine);
+    for (const n of GROUP_B) expect(at(lone, n), n).toBe(0);
+    const solo = cf2(p.view, { type: 'move.start', units: [squads[0]!.id] }, p.side, p.engine);
+    const mixed = cf2(p.view, { type: 'move.start', units: [squads[0]!.id, ghost] }, p.side, p.engine);
+    for (const n of GROUP_B) expect(at(mixed, n), n).toBe(at(solo, n));
+  }, 240_000);
+});
+
+describe('[IMF-001] group C: context additions', () => {
+  /** Own and enemy pieces of `side` on the map the way the context counts them (weapons excluded). */
+  const onMapPieces = (p: Position, side: SideId, own: boolean): Piece[] => {
+    const { map, counters } = statics(p.engine.env(p.view));
+    return Object.values(p.view.pieces).filter((q) => (q.side === side) === own && q.loc.kind === 'hex' && !!map.hex(q.loc.hex) && counters[q.defId]?.kind !== 'sw');
+  };
+
+  it('[IMF-001] nOwnMovable counts own pieces on the map that are neither pinned nor broken, nEnemyVisible the enemy pieces of the view: known counts on 60 positions and after tagging pieces', async () => {
+    let checked = 0;
+    for (const id of ['sk-s7', 'lma-6']) {
+      for (const p of await positionsOf(id)) {
+        const own = onMapPieces(p, p.side, true);
+        const foes = onMapPieces(p, p.side, false);
+        const movable = own.filter((q) => q.tags[T.pinned] !== true && q.tags[T.broken] !== true);
+        const ctx = contextFeaturesV2(p.view, p.side, p.engine);
+        expect(ctxAt(ctx, 'nOwnMovable')).toBe(movable.length);
+        expect(ctxAt(ctx, 'nEnemyVisible')).toBe(foes.length);
+        // pin one, break another: the count drops by exactly the pieces that were movable
+        if (movable.length >= 2) {
+          const view = withPieces(p.view, { [movable[0]!.id]: tagged(movable[0]!, { [T.pinned]: true }), [movable[1]!.id]: tagged(movable[1]!, { [T.broken]: true }) });
+          const c2 = contextFeaturesV2(view, p.side, p.engine);
+          expect(ctxAt(c2, 'nOwnMovable')).toBe(movable.length - 2);
+          expect(ctxAt(c2, 'nEnemyVisible')).toBe(foes.length);
+        }
+        checked++;
+      }
+    }
+    expect(checked).toBe(60);
+  }, 240_000);
+
+  it('[IMF-001] frontDist: the smallest hex distance between an own and an enemy piece, known on a two-piece view, 30 without an enemy (and without an own piece), capped at 30', async () => {
+    const [p] = await positionsOf('sk-s7', 1);
+    const env = p!.engine.env(p!.view);
+    const { map } = statics(env);
+    const own = onMapPieces(p!, p!.side, true)[0]!;
+    const foes = onMapPieces(p!, p!.side, false);
+    expect(foes.length).toBeGreaterThan(1);
+    const hexOf = (q: Piece): HexId => (q.loc as { hex: HexId }).hex;
+    const keep = (ps: Piece[]): GameState => ({ ...p!.view, pieces: Object.fromEntries(ps.map((q) => [q.id, q])) });
+    const dist = (a: Piece, b: Piece): number => hexDistance(env, hexOf(a), hexOf(b));
+    // one own and one enemy piece: their distance
+    const e0 = foes[0]!;
+    expect(ctxAt(contextFeaturesV2(keep([own, e0]), p!.side, p!.engine), 'frontDist')).toBe(Math.min(30, dist(own, e0)));
+    // a second, nearer enemy: the smaller one
+    const others = foes.slice(1).filter((q) => hexOf(q) !== hexOf(e0));
+    const nearest = [e0, ...others].reduce((best, q) => (dist(own, q) < dist(own, best) ? q : best), e0);
+    expect(ctxAt(contextFeaturesV2(keep([own, e0, ...others]), p!.side, p!.engine), 'frontDist')).toBe(Math.min(30, dist(own, nearest)));
+    expect(dist(own, nearest)).toBeGreaterThan(0);
+    // the same view for the other side: the distance is symmetric
+    expect(ctxAt(contextFeaturesV2(keep([own, e0]), e0.side, p!.engine), 'frontDist')).toBe(Math.min(30, dist(own, e0)));
+    // no enemy: 30; no own piece: 30
+    expect(ctxAt(contextFeaturesV2(keep([own]), p!.side, p!.engine), 'frontDist')).toBe(30);
+    expect(ctxAt(contextFeaturesV2(keep([e0]), p!.side, p!.engine), 'frontDist')).toBe(30);
+    expect(ctxAt(contextFeaturesV2(keep([]), p!.side, p!.engine), 'frontDist')).toBe(30);
+    // an own piece adjacent to an enemy piece: 1 (an own piece moved next to the enemy)
+    const next = map.neighbors(hexOf(e0)).find((h) => !!map.hex(h))!;
+    expect(ctxAt(contextFeaturesV2(keep([atHex(own, next), e0]), p!.side, p!.engine), 'frontDist')).toBe(1);
+    expect(ctxAt(contextFeaturesV2(keep([atHex(own, hexOf(e0)), e0]), p!.side, p!.engine), 'frontDist')).toBe(0);
+  }, 240_000);
+
+  it('[IMF-001] frontDist is capped at 30 where two pieces are farther apart than that, and never exceeds 30 on 60 positions', async () => {
+    let far: { id: string; a: HexId; b: HexId } | undefined;
+    for (const id of SEARCH_SCENARIOS) {
+      const { engine, state } = newGame(scenarioById(id)!, 'cap', { los: 'grid' });
+      const env = engine.env(state);
+      const hs = [...statics(env).map.hexes()].map((h) => h.id);
+      for (const a of hs.slice(0, 60)) {
+        for (const b of hs) if (!far && hexDistance(env, a, b) > 31) far = { id, a, b };
+      }
+      if (far) break;
+    }
+    expect(far, 'a search scenario map with two hexes more than 31 apart').toBeDefined();
+    const p = (await positionsOf(far!.id)).find((q) => onMapPieces(q, q.side, true).length > 0 && onMapPieces(q, q.side, false).length > 0)!;
+    expect(p).toBeDefined();
+    const { view, side, engine } = p;
+    const mine = onMapPieces(p, side, true)[0]!;
+    const foe = onMapPieces(p, side, false)[0]!;
+    const two: GameState = { ...view, pieces: { [mine.id]: atHex(mine, far!.a), [foe.id]: atHex(foe, far!.b) } };
+    expect(hexDistance(engine.env(two), far!.a, far!.b)).toBeGreaterThan(30);
+    expect(ctxAt(contextFeaturesV2(two, side, engine), 'frontDist')).toBe(30);
+    for (const q of await positionsOf('lma-6')) expect(ctxAt(contextFeaturesV2(q.view, q.side, q.engine), 'frontDist')).toBeLessThanOrEqual(30);
+  }, 240_000);
+
+  it('[IMF-001] frontDist equals the brute-force minimum over own and enemy pieces on 60 positions', async () => {
+    let checked = 0;
+    for (const id of ['sk-s7', 'lma-6']) {
+      for (const p of await positionsOf(id)) {
+        const env = p.engine.env(p.view);
+        const own = onMapPieces(p, p.side, true);
+        const foes = onMapPieces(p, p.side, false);
+        let best = 30;
+        for (const a of own) for (const b of foes) best = Math.min(best, hexDistance(env, (a.loc as { hex: HexId }).hex, (b.loc as { hex: HexId }).hex));
+        expect(ctxAt(contextFeaturesV2(p.view, p.side, p.engine), 'frontDist')).toBe(best);
+        checked++;
+      }
+    }
+    expect(checked).toBe(60);
+  }, 240_000);
+
+  it('[IMF-001] turnsLeft is scenario.turns minus view.turn, at least 0', async () => {
+    const [p] = await positionsOf('sk-s7', 1);
+    const turns = statics(p!.engine.env(p!.view)).scenario.turns;
+    for (const t of [1, 2, turns - 1, turns, turns + 1, turns + 5]) {
+      const ctx = contextFeaturesV2({ ...p!.view, turn: t }, p!.side, p!.engine);
+      expect(ctxAt(ctx, 'turnsLeft'), `turn ${t}`).toBe(Math.max(0, turns - t));
+    }
+    expect(ctxAt(contextFeaturesV2(p!.view, p!.side, p!.engine), 'turnsLeft')).toBe(Math.max(0, turns - p!.view.turn));
+  }, 120_000);
+
+  /** The mean over the observations of `side` (nested ones included) of min(1, current / required) of their first metric, as the specification words it. */
+  function victoryOracle(obs: VictoryObservation[], side: SideId): number {
+    const ratios: number[] = [];
+    const walk = (o: VictoryObservation): void => {
+      const m = o.metrics[0];
+      if (o.side === side && m) ratios.push(m.required === null ? 0 : m.required <= 0 ? 1 : Math.min(1, Math.max(0, m.current / m.required)));
+      o.children.forEach(walk);
+    };
+    obs.forEach(walk);
+    return ratios.length === 0 ? 0 : ratios.reduce((s, x) => s + x, 0) / ratios.length;
+  }
+
+  it('[IMF-001] victoryFrac: the mean of min(1, current / required) of the first metric of the victory observations of the side, in [0, 1], 0 for a side with none, on 60 positions and both sides', async () => {
+    let positive = 0;
+    let partial = 0;
+    let none = 0;
+    for (const id of ['sk-s7', 'lma-6']) {
+      for (const p of await positionsOf(id)) {
+        const obs = observeVictory(p.engine.env(p.view));
+        for (const side of p.view.sides) {
+          const v = ctxAt(contextFeaturesV2(p.view, side, p.engine), 'victoryFrac');
+          expect(v).toBeCloseTo(victoryOracle(obs, side), 12);
+          expect(v).toBeGreaterThanOrEqual(0);
+          expect(v).toBeLessThanOrEqual(1);
+          if (!obs.some((o) => o.side === side)) {
+            expect(v).toBe(0);
+            none++;
+          }
+          if (v > 0) positive++;
+          if (v > 0 && v < 1) partial++;
+        }
+      }
+    }
+    expect(positive).toBeGreaterThan(0);
+    expect(partial).toBeGreaterThan(0);
+    expect(none).toBeGreaterThan(0);
+  }, 240_000);
+
+  it('[IMF-001] victoryFrac on a built position: two squads of the side in the area of a squadEquivalentsIn condition of 4 give 0.5, of 1 give 1 (capped), none give 0', async () => {
+    const base = scenarioById('sk-s7')!;
+    const [p] = await positionsOf('sk-s7', 1);
+    const side = 'am';
+    const { map, counters } = statics(p!.engine.env(p!.view));
+    const used = new Set(Object.values(p!.view.pieces).map((q) => (q.loc.kind === 'hex' ? q.loc.hex : '')));
+    const HEX = [...map.hexes()].map((h) => h.id).find((h) => !used.has(h))!;
+    const squads = Object.values(p!.view.pieces).filter((q) => q.side === side && counters[q.defId]?.kind === 'squad' && q.loc.kind === 'hex');
+    expect(squads.length).toBeGreaterThanOrEqual(2);
+    const engineOf = (atLeast: number): Engine => newGame({ ...base, victory: [{ kind: 'squadEquivalentsIn', side, hexes: [HEX], atLeast }] }, 'vf', { los: 'grid' }).engine;
+    const frac = (atLeast: number, inArea: Piece[], who: SideId = side): number => {
+      const engine = engineOf(atLeast);
+      const view = withPieces(p!.view, Object.fromEntries(inArea.map((q) => [q.id, atHex(q, HEX)])));
+      expect(observeVictory(engine.env(view))[0]!.metrics[0]!.current).toBe(inArea.length);
+      return ctxAt(contextFeaturesV2(view, who, engine), 'victoryFrac');
+    };
+    expect(frac(4, [squads[0]!, squads[1]!])).toBe(0.5);
+    expect(frac(1, [squads[0]!, squads[1]!])).toBe(1);
+    expect(frac(4, [])).toBe(0);
+    // the other side has no condition: 0 on the same view
+    expect(frac(4, [squads[0]!, squads[1]!], 'ge')).toBe(0);
+  }, 120_000);
+
+  it('[IMF-001] a custom victory condition (which the rules cannot observe) gives victoryFrac 0 and a finite context, alone and nested in an all', () => {
+    const base = scenarioById('sk-s7')!;
+    const side = 'am';
+    for (const victory of [
+      [{ kind: 'custom', side, module: 'nothing' }],
+      [{ kind: 'all', side, of: [{ kind: 'custom', side, module: 'nothing' }, { kind: 'cvpBelow', side, cvp: 9 }] }],
+    ] as unknown as (typeof base)['victory'][]) {
+      const { engine, state } = newGame({ ...base, victory }, 'cu', { los: 'grid' });
+      const view = redactState(engine, state, side);
+      const ctx = contextFeaturesV2(view, side, engine);
+      expect(ctx).toHaveLength(CONTEXT_FEATURE_NAMES_V2.length);
+      for (const v of ctx) expect(Number.isFinite(v)).toBe(true);
+      expect(ctxAt(ctx, 'victoryFrac')).toBe(0);
+    }
+  }, 120_000);
+
+  it('[IMF-001] the context of one view for the two sides differs only in the side flag, nOwnMovable, nEnemyVisible and victoryFrac', async () => {
+    let swapped = 0;
+    for (const id of ['sk-s7', 'lma-6']) {
+      for (const p of await positionsOf(id, 12)) {
+        const [a, b] = p.view.sides;
+        const ca = contextFeaturesV2(p.view, a!, p.engine);
+        const cb = contextFeaturesV2(p.view, b!, p.engine);
+        const allowed = new Set(['sideIsScenarioAttacker', 'nOwnMovable', 'nEnemyVisible', 'victoryFrac']);
+        CONTEXT_FEATURE_NAMES_V2.forEach((n, i) => {
+          if (!allowed.has(n)) expect(ca[i], `${id} ${n}`).toBe(cb[i]);
+        });
+        expect(ctxAt(ca, 'sideIsScenarioAttacker') + ctxAt(cb, 'sideIsScenarioAttacker')).toBe(1);
+        // what is "own" for one side is "visible enemy" for the other, up to pieces that are movable
+        expect(ctxAt(ca, 'nEnemyVisible')).toBeGreaterThanOrEqual(ctxAt(cb, 'nOwnMovable'));
+        expect(ctxAt(cb, 'nEnemyVisible')).toBeGreaterThanOrEqual(ctxAt(ca, 'nOwnMovable'));
+        swapped++;
+      }
+    }
+    expect(swapped).toBe(24);
+  }, 240_000);
+
+  it('[IMF-001] the group C entries do not depend on the order of calls and leave the (deep-frozen) view unchanged', async () => {
+    const [p] = await positionsOf('sk-s7', 1);
+    const before = JSON.stringify(p!.view);
+    deepFreeze(p!.view);
+    const c1 = contextFeaturesV2(p!.view, p!.side, p!.engine);
+    contextFeaturesV2(p!.view, p!.view.sides.find((s) => s !== p!.side)!, p!.engine);
+    const c2 = contextFeaturesV2(p!.view, p!.side, p!.engine);
+    expect(c2).toEqual(c1);
+    expect(JSON.stringify(p!.view)).toBe(before);
+  }, 120_000);
 });

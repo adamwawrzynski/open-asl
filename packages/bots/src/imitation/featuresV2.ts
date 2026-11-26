@@ -22,12 +22,13 @@
  * advances until the hex asked for is settled, so a query near the goals or near the start stays cheap, and the answer for a hex never
  * depends on which hexes were asked before.
  *
- * Group B and the group C context entries are U2 of R5b: their NAMES are final (so that no later unit reorders the lists) and their
- * values are 0 here (`TODO(U2)`).
+ * Group B (the state of the acting pieces) and the group C context entries (counts, distance, turns and victory progress) read the
+ * view directly (`isPinned`, `isBroken`, `moveState`, the rules' `unit.mf` query, `observeVictory`); they need no planner.
  */
 import { cubeToPixel } from '@asl/engine';
 import type { Action, Engine, GameState, HexId, PieceId, QueryEnv, SideId } from '@asl/engine';
-import { iftColumn, moveState, statics } from '@asl/rules';
+import { iftColumn, isBroken, isPinned, moveState, observeVictory, statics } from '@asl/rules';
+import type { VictoryCondition, VictoryObservation } from '@asl/rules';
 import { expectedIftSeverity } from '../heuristic/fireScore';
 import { DEFAULT_PARAMS2 } from '../heuristic2/params';
 import { hexDistance, goalHexesFor } from '../heuristic2/plan';
@@ -61,9 +62,9 @@ const GROUP_A: readonly string[] = [
   'targetThreat', 'targetFirers', 'targetTem', 'temDelta', 'fireSeverity', 'friendsOnTarget', 'enemiesAdjacent',
   'targetX', 'targetY', 'startX', 'startY',
 ];
-/** Group B: the state of the acting pieces (U2). */
+/** Group B: the state of the acting pieces. */
 const GROUP_B: readonly string[] = ['pinnedShare', 'brokenShare', 'leaderPresent', 'stackSize', 'mfLeft'];
-/** Group C: the context additions (U2). */
+/** Group C: the context additions. */
 const GROUP_C: readonly string[] = ['nOwnMovable', 'nEnemyVisible', 'frontDist', 'turnsLeft', 'victoryFrac'];
 
 /** The candidate numbers of schema 2: the 11 of schema 1, then groups A and B, in vector order. */
@@ -74,6 +75,9 @@ export const CONTEXT_FEATURE_NAMES_V2: readonly string[] = Object.freeze([...CON
 
 const RANGE_AT = CANDIDATE_FEATURE_NAMES.indexOf('range');
 const FIREPOWER_AT = CANDIDATE_FEATURE_NAMES.indexOf('firepower');
+
+/** The cap of `frontDist`, and its value when no own and enemy piece are both in the view. */
+const FRONT_DIST_CAP = 30;
 
 /** Normal range assumed for a firer without a printed one (a gun, a vehicle): as `threat.ts` does for a vehicle. */
 const DEFAULT_RANGE = 6;
@@ -259,6 +263,8 @@ interface ViewMemo2 {
   sides: Map<SideId, SideMemo>;
   tem: Map<HexId, number>;
   extent?: Extent;
+  /** The rules' victory observations of the view; empty where the rules cannot observe a `custom` condition. */
+  victory?: VictoryObservation[];
 }
 
 /** View -> engine -> memo of schema 2 (next to the schema 1 memo; same key rule, same purpose). */
@@ -352,6 +358,32 @@ function extentOf(m2: ViewMemo2, env: QueryEnv): Extent {
     m2.extent = Number.isFinite(minX) ? { minX, minY, spanX: maxX - minX, spanY: maxY - minY } : { minX: 0, minY: 0, spanX: 0, spanY: 0 };
   }
   return m2.extent;
+}
+
+/** Whether a victory condition, or one nested in an `all` / `any`, is a `custom` one (the rules cannot observe it); as `features.ts`. */
+const hasCustom = (vc: VictoryCondition): boolean => vc.kind === 'custom' || ((vc.kind === 'all' || vc.kind === 'any') && vc.of.some(hasCustom));
+
+/** The victory observations of the view, as `objectiveHexes` of schema 1 reads them: a scenario with a `custom` condition has none. */
+function observationsOf(m2: ViewMemo2, env: QueryEnv): VictoryObservation[] {
+  if (!m2.victory) {
+    try {
+      m2.victory = observeVictory(env);
+    } catch (e) {
+      if (statics(env).scenario.victory.some(hasCustom)) m2.victory = [];
+      else throw e;
+    }
+  }
+  return m2.victory;
+}
+
+/** `current / required` of the first metric, in [0, 1]: nothing required counts as done, a hidden requirement as no progress (as the goal tree of Heuristic 2). */
+function metricFraction(o: VictoryObservation): number | undefined {
+  const m = o.metrics[0];
+  if (!m) return undefined;
+  if (m.required === null) return 0;
+  if (m.required <= 0) return 1;
+  const r = m.current / m.required;
+  return Number.isFinite(r) ? Math.min(1, Math.max(0, r)) : 0;
 }
 
 const unit01 = (v: number, min: number, span: number): number => (span > 0 ? Math.min(1, Math.max(0, (v - min) / span)) : 0);
@@ -511,15 +543,81 @@ export function candidateFeaturesV2(view: GameState, action: Action, side: SideI
     targetThreat, targetFirers, targetTem, temDelta, fireSeverity, friendsOnTarget, enemiesAdjacent,
     targetX, targetY, startX, startY,
   ];
-  // TODO(U2): group B (pinnedShare, brokenShare, leaderPresent, stackSize, mfLeft); 0 until U2 replaces them.
-  const groupB = GROUP_B.map(() => 0);
+
+  // Group B: the acting pieces as the path query sees them (a held weapon counts as its holder, a piece the view lacks is dropped).
+  const mover = pathUnits(env, view, acting);
+  let pinned = 0;
+  let broken = 0;
+  let leader = 0;
+  for (const id of mover) {
+    const piece = view.pieces[id]!;
+    if (isPinned(piece)) pinned++;
+    if (isBroken(piece)) broken++;
+    if (counters[piece.defId]?.kind === 'leader') leader = 1;
+  }
+  const stackSize = start === undefined ? 0 : (friendCounts(side2, env, view, side).get(start) ?? 0);
+  // mfLeft: the most restricted of the moving stack's units that can still move, `unit.mf` of the rules minus what `moveState` records as
+  // spent; only for an action that names a piece of the moving stack (a move action naming none takes the stack, as in schema 1).
+  let mfLeft = 0;
+  const ms = moveState(env);
+  if (ms && acting.some((id) => ms.units.includes(id))) {
+    const left = ms.units
+      .filter((u) => !!view.pieces[u] && !(ms.stopped ?? []).includes(u))
+      .map((u) => env.query('unit.mf', { unit: u, stack: ms.units, doubleTime: ms.doubleTime }, 0) - (ms.spent[u] ?? 0));
+    if (left.length > 0) mfLeft = Math.max(0, Math.min(...left));
+  }
+  const groupB = [
+    mover.length > 0 ? pinned / mover.length : 0,
+    mover.length > 0 ? broken / mover.length : 0,
+    leader,
+    stackSize,
+    Number.isFinite(mfLeft) ? mfLeft : 0,
+  ];
   return { typeIndex: base.typeIndex, numeric: [...base.numeric, ...groupA, ...groupB] };
 }
 
 /**
- * The context of the decision of `side` in `view` for schema 2: the 47 entries of `contextFeatures`, then group C.
- * TODO(U2): the group C entries (nOwnMovable, nEnemyVisible, frontDist, turnsLeft, victoryFrac) are 0 until U2 replaces them.
+ * The context of the decision of `side` in `view` for schema 2: the 47 entries of `contextFeatures`, then group C. Rulings where the
+ * specification leaves a choice:
+ *  - "pieces" are the pieces standing on a map hex, weapons (kind `sw`) excluded as in `enemyCounts` of schema 1 (a weapon is carried or
+ *    left behind, it neither moves nor holds a line); a piece held by another, or offboard, is not on the map;
+ *  - `frontDist` is 30 also when `side` has no piece on the map;
+ *  - `victoryFrac` walks the observations of `side` including those nested in `all` / `any`, takes the first metric of each that has one,
+ *    and counts `current / required` as the goal tree of Heuristic 2 does: a requirement of 0 or less is done (1), a hidden one is 0.
  */
 export function contextFeaturesV2(view: GameState, side: SideId, engine: Engine): number[] {
-  return [...contextFeatures(view, side, engine), ...GROUP_C.map(() => 0)];
+  const m = memoOf(view, engine);
+  const m2 = memo2Of(view, engine);
+  const env = m.env;
+  const { map, counters, scenario } = statics(env);
+
+  let nOwnMovable = 0;
+  let nEnemyVisible = 0;
+  const ownHexes = new Set<HexId>();
+  const enemyHexes = new Set<HexId>();
+  for (const p of Object.values(view.pieces)) {
+    if (p.loc.kind !== 'hex' || !map.hex(p.loc.hex) || counters[p.defId]?.kind === 'sw') continue;
+    if (p.side === side) {
+      ownHexes.add(p.loc.hex);
+      if (!isPinned(p) && !isBroken(p)) nOwnMovable++;
+    } else {
+      enemyHexes.add(p.loc.hex);
+      nEnemyVisible++;
+    }
+  }
+  let frontDist = FRONT_DIST_CAP;
+  for (const a of ownHexes) for (const b of enemyHexes) frontDist = Math.min(frontDist, hexDistance(env, a, b));
+
+  const turnsLeft = Math.max(0, scenario.turns - view.turn);
+
+  const ratios: number[] = [];
+  const walk = (o: VictoryObservation): void => {
+    const r = o.side === side ? metricFraction(o) : undefined;
+    if (r !== undefined) ratios.push(r);
+    o.children.forEach(walk);
+  };
+  observationsOf(m2, env).forEach(walk);
+  const victoryFrac = ratios.length > 0 ? ratios.reduce((s, x) => s + x, 0) / ratios.length : 0;
+
+  return [...contextFeatures(view, side, engine), nOwnMovable, nEnemyVisible, frontDist, turnsLeft, victoryFrac];
 }
