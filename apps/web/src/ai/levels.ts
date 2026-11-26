@@ -1,5 +1,6 @@
 import { findBot, type BotRuntime } from '@asl/bots';
 import { MCTS2_LEVELS, shippedLevelDeps } from './levelTables';
+import { KNOWN_SLOW_BOTS } from './knownSlowBots';
 import { WITHHELD_BOTS } from './withheldBots';
 
 /**
@@ -28,6 +29,16 @@ export interface Withheld {
   reason: string;
 }
 
+/**
+ * A bot the app offers although its measured slices exceed the 100 ms bound of APP-005 (APP-006 exception, owner decision):
+ * its id, the longest measured slice in ms and why it is offered. The reason is never empty. The picker shows a note for it.
+ */
+export interface KnownSlow {
+  id: string;
+  maxMs: number;
+  reason: string;
+}
+
 /** What the level module needs from the bots package, injected: phase A passes a stub, phase B the exports of `@asl/bots`. */
 export interface LevelDeps {
   /** Builds the bot for a configuration; throws when it is invalid (like `makeMcts2Bot`). */
@@ -46,10 +57,12 @@ export interface LevelSetup {
   deps: LevelDeps | null;
   /** Bots the picker must not list. */
   withheld: readonly Withheld[];
+  /** Bots that are offered although they exceed the bound, each with a note in the picker; absent means none. */
+  knownSlow?: readonly KnownSlow[];
 }
 
-/** The shipped setup: the table of `mcts2`, the real `@asl/bots` dependencies and the list of withheld bots. */
-export const SHIPPED_LEVELS: LevelSetup = { tables: { mcts2: MCTS2_LEVELS }, deps: shippedLevelDeps(), withheld: WITHHELD_BOTS };
+/** The shipped setup: the table of `mcts2`, the real `@asl/bots` dependencies, the list of withheld bots (none) and the known-slow bots (`mcts2`). */
+export const SHIPPED_LEVELS: LevelSetup = { tables: { mcts2: MCTS2_LEVELS }, deps: shippedLevelDeps(), withheld: WITHHELD_BOTS, knownSlow: KNOWN_SLOW_BOTS };
 
 export const DEFAULT_BOUND_MS = 100;
 
@@ -145,6 +158,19 @@ export function withhold(id: string, reason: string): Withheld {
 export function withheldFor(botId: string, setup: Pick<LevelSetup, 'withheld'> = SHIPPED_LEVELS): Withheld | undefined {
   const entry = setup.withheld.find((w) => w.id === botId);
   if (entry && entry.reason.trim() === '') throw new Error(`the withheld bot ${botId} has no reason`);
+  return entry;
+}
+
+/** A known-slow entry; the reason must not be blank. */
+export function knownSlow(id: string, maxMs: number, reason: string): KnownSlow {
+  if (reason.trim() === '') throw new Error(`listing ${id} as known slow needs a reason`);
+  return { id, maxMs, reason };
+}
+
+/** The entry of `botId` in the list of known-slow bots, or undefined. An entry without a reason is a mistake in the list and throws. */
+export function knownSlowFor(botId: string, setup: Pick<LevelSetup, 'knownSlow'> = SHIPPED_LEVELS): KnownSlow | undefined {
+  const entry = setup.knownSlow?.find((k) => k.id === botId);
+  if (entry && entry.reason.trim() === '') throw new Error(`the known-slow bot ${botId} has no reason`);
   return entry;
 }
 

@@ -4,8 +4,8 @@ import { SHIPPED_LEVELS, buildLevelBot, botIdentity, defaultLevel, levelsFor, va
 
 /** The real table of `mcts2` and the real factory (no stubs): task 6.1 of app-search-bots [APP-001]. */
 const registered = findBot('mcts2')!;
-/** The table and its wiring as if the bot were not withheld: the withheld list (task 6.2, `levelBound.test.ts`) switches the whole bot off. */
-const OFFERED = { ...SHIPPED_LEVELS, withheld: [] };
+/** The shipped setup: `mcts2` is offered (known-slow list, task D; `knownSlowBots.test.ts`). */
+const OFFERED = SHIPPED_LEVELS;
 const registeredSims = registered.describe().params['sims'] as number;
 
 describe('the shipped level table of mcts2 [APP-001]', () => {

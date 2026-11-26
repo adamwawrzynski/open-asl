@@ -4,10 +4,11 @@ import { scenarioById } from '@asl/content';
 import { botLabel } from '../ai/bots';
 import { adoptRemoteBot, connectManifest, rememberEndpoint, restoreRemoteBots } from '../ai/remoteBots';
 import { useLevelSetup } from '../ai/levelSetup';
-import { levelsFor, resolveLevel, withheldFor } from '../ai/levels';
+import { knownSlowFor, levelsFor, resolveLevel, withheldFor } from '../ai/levels';
 
 const NOTICE_KEY = 'asl.remoteBotNoticeSeen';
 const NOTICE = 'Game state visible to this bot is sent to the URL you entered.';
+const SLOW_NOTE = 'This bot searches ahead: the page can freeze for a few seconds on a move.';
 
 function noticeSeen(): boolean {
   try {
@@ -153,6 +154,7 @@ export function ModelPicker({ value, onChange, side, scenarioId, levelId, onLeve
           ))}
         </select>
       )}
+      {supported && withheldFor(value, levelSetup) === undefined && knownSlowFor(value, levelSetup) && <p className="deploy-note">{SLOW_NOTE}</p>}
       {table && supported && !searches && <p className="deploy-note">Plays as Heuristic 2 in this scenario</p>}
       {value.startsWith(REMOTE_PREFIX) && !seen && (
         <p className="deploy-note">

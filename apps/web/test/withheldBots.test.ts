@@ -3,8 +3,8 @@ import { SHIPPED_LEVELS, withheldFor } from '../src/ai/levels';
 import { WITHHELD_BOTS } from '../src/ai/withheldBots';
 
 describe('the list of withheld bots [APP-006]', () => {
-  it('is the list the shipped setup consults and holds exactly the bot that task 6.2 measured as unbounded', () => {
-    expect(WITHHELD_BOTS.map((w) => w.id)).toEqual(['mcts2']);
+  it('is the list the shipped setup consults; it is empty since the owner offers mcts2 despite the measured overruns (known-slow list, task D)', () => {
+    expect(WITHHELD_BOTS).toEqual([]);
     expect(SHIPPED_LEVELS.withheld).toBe(WITHHELD_BOTS);
   });
 

@@ -84,6 +84,8 @@ const strength = () => host.querySelector<HTMLSelectElement>('select[aria-label=
 const botSelect = () => host.querySelector<HTMLSelectElement>('select[aria-label="Bot"]')!;
 const builtIn = () => [...botSelect().querySelectorAll('optgroup[label="Built in"] option')].map((o) => (o as HTMLOptionElement).value);
 const hasNote = () => host.textContent?.includes(NOTE) ?? false;
+const SLOW_NOTE = 'This bot searches ahead: the page can freeze for a few seconds on a move.';
+const hasSlowNote = () => host.textContent?.includes(SLOW_NOTE) ?? false;
 
 describe('the strength selector [APP-001]', () => {
   it('lists the levels of a tabled, registered bot in increasing sims as "label (rating)", the default level selected', async () => {
@@ -202,15 +204,15 @@ describe('withheld bots and dormancy [APP-006]', () => {
     expect(host.querySelectorAll('select')).toHaveLength(1);
     expect(strength()).toBeNull();
     expect(hasNote()).toBe(false);
-    // The shipped setup withholds `mcts2` (task 6.2): every other built-in bot is listed, as before.
-    expect(builtIn()).toEqual(BOT_CHOICES.map((b) => b.id).filter((id) => id !== 'mcts2'));
+    // The shipped setup offers `mcts2` (known slow, task D): every built-in bot is listed.
+    expect(builtIn()).toEqual(BOT_CHOICES.map((b) => b.id));
     // A fixed baseline, not only the picker compared with itself: the built-in bots as they are today, no greyed option,
     // and the picker's parts in their old order (bot select, then the two "add" rows).
-    expect(builtIn()).toEqual(['random', 'pass', 'heuristic', 'heuristic2', 'heuristic2-t0', 'heuristic2-d1', 'heuristic2-d2', 'heuristic2-f1', 'heuristic2-v20']);
+    expect(builtIn()).toEqual(['random', 'pass', 'heuristic', 'heuristic2', 'heuristic2-t0', 'heuristic2-d1', 'heuristic2-d2', 'heuristic2-f1', 'mcts2', 'heuristic2-v20']);
     expect([...botSelect().options].some((o) => o.disabled)).toBe(false);
     expect(botSelect().querySelectorAll('optgroup')).toHaveLength(1);
     expect([...host.querySelector('.model-picker')!.children].map((c) => `${c.tagName}.${c.className}`)).toEqual(['SELECT.', 'DIV.model-picker-add', 'DIV.model-picker-add']);
-    // (the injected setups keep the shipped withheld list: the real `mcts2` is registered and withheld in the app)
+    // (the injected setups keep the shipped withheld list, which is empty: the real `mcts2` is registered and offered in the app)
     await render({ initial: 'random', scenarioId: SEARCH, side: sideOf(SEARCH), provide: { ...setup, withheld: SHIPPED_LEVELS.withheld } });
     expect(host.innerHTML).toBe(before);
     await render({ initial: 'random', scenarioId: SEARCH, side: sideOf(SEARCH), provide: { ...setup, withheld: [...SHIPPED_LEVELS.withheld, { id: STUB_BOT_ID, reason: 'too slow' }] } });
@@ -227,5 +229,64 @@ describe('withheld bots and dormancy [APP-006]', () => {
     await render({ initial: STUB_BOT_ID, scenarioId: SEARCH, side: sideOf(SEARCH), provide: setup });
     expect(set).not.toHaveBeenCalled();
     set.mockRestore();
+  });
+});
+
+describe('known-slow bots: offered with a note [APP-006, owner decision 2026-11-26]', () => {
+  it('lists the real mcts2 with its Strength selector (default level standard) and the note, and writes no storage key', async () => {
+    const set = vi.spyOn(Storage.prototype, 'setItem');
+    await render({ initial: 'mcts2', scenarioId: SEARCH, side: sideOf(SEARCH) });
+    expect(builtIn()).toContain('mcts2');
+    const select = strength()!;
+    expect(select).not.toBeNull();
+    expect([...select.options].map((o) => o.value)).toEqual(['fast', 'standard', 'thorough']);
+    expect([...select.options].map((o) => o.textContent)).toEqual(['Fast (8 simulations) (1970)', 'Standard (16 simulations) (1947)', 'Thorough (32 simulations) (1981)']);
+    expect(select.value).toBe('standard');
+    expect(hasSlowNote()).toBe(true);
+    expect(set).not.toHaveBeenCalled();
+    set.mockRestore();
+  });
+
+  it('shows the note only while a known-slow bot is chosen, and reports a level the player picks', async () => {
+    await render({ initial: 'heuristic2', scenarioId: SEARCH, side: sideOf(SEARCH) });
+    expect(hasSlowNote()).toBe(false);
+    await reactAct(async () => {
+      botSelect().value = 'mcts2';
+      botSelect().dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(picked).toEqual(['mcts2']);
+    expect(hasSlowNote()).toBe(true);
+    await reactAct(async () => {
+      strength()!.value = 'thorough';
+      strength()!.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(levelsPicked).toEqual(['thorough']);
+    await reactAct(async () => {
+      botSelect().value = 'pass';
+      botSelect().dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(hasSlowNote()).toBe(false);
+  });
+
+  it('shows the note beside the Heuristic 2 note in a fallback scenario (plain Heuristic 2 decisions overran the bound too)', async () => {
+    await render({ initial: 'mcts2', scenarioId: FALLBACK, side: sideOf(FALLBACK) });
+    expect(hasNote()).toBe(true);
+    expect(hasSlowNote()).toBe(true);
+    expect(strength()).toBeNull();
+  });
+
+  it('is driven by the setup: an injected known-slow entry gets the note, a bot not on the list gets none (above), a withheld bot gets neither listing nor note', async () => {
+    registerStub();
+    await render({ initial: STUB_BOT_ID, scenarioId: SEARCH, side: sideOf(SEARCH), provide: setup });
+    expect(hasSlowNote()).toBe(false);
+    const slow: LevelSetup = { ...setup, knownSlow: [{ id: STUB_BOT_ID, maxMs: 140, reason: 'blocks the page for 140 ms' }] };
+    await render({ initial: STUB_BOT_ID, scenarioId: SEARCH, side: sideOf(SEARCH), provide: slow });
+    expect(hasSlowNote()).toBe(true);
+    expect(strength()).not.toBeNull();
+    const both: LevelSetup = { ...slow, withheld: [{ id: STUB_BOT_ID, reason: 'withheld by the owner' }] };
+    await render({ initial: STUB_BOT_ID, scenarioId: SEARCH, side: sideOf(SEARCH), provide: both });
+    expect(builtIn()).not.toContain(STUB_BOT_ID);
+    expect(hasSlowNote()).toBe(false);
+    expect(strength()).toBeNull();
   });
 });
