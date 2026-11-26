@@ -1,4 +1,5 @@
 import { findBot, loadManifest, registerBot, registerManifestBots, remoteBot, type BotRuntime } from '@asl/bots';
+import { SHIPPED_LEVELS, defaultLevel, levelsFor, resolveLevel, withheldFor, type Level, type LevelSetup, type LevelTable } from './levels';
 
 /** Where the player's remote bot addresses (single bots and bot lists) are remembered in this browser. */
 export const BOT_ENDPOINTS_KEY = 'asl.botEndpoints';
@@ -7,6 +8,8 @@ export const COMPUTER_BOT_KEY = 'asl.computerBot';
 /** The bot that plays "The computer" in a browser that has not chosen one: the newest tuned Heuristic 2 snapshot. */
 export const DEFAULT_COMPUTER_BOT = 'heuristic2-t0';
 
+/** The strength level the player chose per bot: a JSON map from bot id to level id. The default level is never stored. */
+export const COMPUTER_BOT_LEVEL_KEY = 'asl.computerBotLevel';
 export interface StoredEndpoints {
   endpoints: string[];
   manifests: string[];
@@ -47,14 +50,70 @@ export function readComputerBot(): string | null {
   }
 }
 
-/** The player's saved choice, else `DEFAULT_COMPUTER_BOT`. The default is never written to storage, so a later change of it reaches everyone who has not chosen. */
-export function computerBotChoice(): string {
-  return readComputerBot() ?? DEFAULT_COMPUTER_BOT;
+/**
+ * The player's saved choice, else `DEFAULT_COMPUTER_BOT`. The default is never written to storage, so a later change of it reaches everyone who has not chosen.
+ * A saved bot that is withheld (APP-006) is not played: the default is (the saved choice stays in storage).
+ */
+export function computerBotChoice(setup: Pick<LevelSetup, 'withheld'> = SHIPPED_LEVELS): string {
+  const saved = readComputerBot();
+  return saved !== null && withheldFor(saved, setup) === undefined ? saved : DEFAULT_COMPUTER_BOT;
 }
 
 export function writeComputerBot(id: string): void {
   try {
     localStorage.setItem(COMPUTER_BOT_KEY, id);
+  } catch {
+    // A private window: the choice lasts this visit only.
+  }
+}
+
+/** The remembered level ids by bot id. Unavailable or corrupt storage means none; entries that are not strings are dropped. */
+export function readComputerBotLevels(): Record<string, string> {
+  const levels: Record<string, string> = {};
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(COMPUTER_BOT_LEVEL_KEY) ?? 'null');
+    if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
+      for (const [bot, level] of Object.entries(raw)) if (typeof level === 'string' && bot !== '__proto__') levels[bot] = level;
+    }
+  } catch {
+    // Unavailable or corrupt storage: nothing is remembered.
+  }
+  return levels;
+}
+
+/**
+ * The level `botId` plays at: the remembered one, else (also when the remembered id is not in `table` any more) the
+ * table's default. `table` must be a valid table (exactly one default level).
+ */
+export function computerBotLevel(botId: string, table: LevelTable): Level {
+  const levels = readComputerBotLevels();
+  return resolveLevel(table, Object.hasOwn(levels, botId) ? levels[botId] : undefined)!;
+}
+
+/**
+ * The level id to hand to `useComputerOpponent` for `botId`: the remembered or default level of a bot that has a table in
+ * `setup` and is offered (registered, not withheld); undefined for any other bot, which then plays as before.
+ */
+export function computerLevelId(botId: string, setup: LevelSetup = SHIPPED_LEVELS): string | undefined {
+  const table = levelsFor(botId, setup);
+  return table ? computerBotLevel(botId, table).id : undefined;
+}
+
+/**
+ * Remembers `levelId` for `botId`. The default level is never written: choosing it removes the entry (and the key, when no
+ * other bot has one). A no-op where storage is unavailable.
+ */
+export function writeComputerBotLevel(botId: string, levelId: string, table: LevelTable): void {
+  const levels = readComputerBotLevels();
+  if (levelId === defaultLevel(table)?.id) {
+    if (!Object.hasOwn(levels, botId)) return;
+    delete levels[botId];
+  } else {
+    levels[botId] = levelId;
+  }
+  try {
+    if (Object.keys(levels).length === 0) localStorage.removeItem(COMPUTER_BOT_LEVEL_KEY);
+    else localStorage.setItem(COMPUTER_BOT_LEVEL_KEY, JSON.stringify(levels));
   } catch {
     // A private window: the choice lasts this visit only.
   }

@@ -3,6 +3,7 @@ import { REMOTE_PREFIX, decide, resolveBot, rngFor, type BotSession } from '@asl
 import { scenarioById } from '@asl/content';
 import type { Ping, Session } from '../game/session';
 import { captionFor } from './bots';
+import { SHIPPED_LEVELS, botIdentity, buildLevelBot, type LevelSetup } from './levels';
 import { findRemoteBot } from './remoteBots';
 
 export interface ComputerSeat {
@@ -34,12 +35,15 @@ interface Running {
  * the computer off (the game is over, or the board is locked). `paused` holds it back while the board plays out the
  * last move's effects. `onMove` is told how long the computer took, just before each move is submitted, so the
  * recording can carry it. `seed` (default: the scenario id) seeds the bot's randomness. The result's `botVersion` is
- * `<id>@<version>` of the started bot (null until it has started).
+ * `<id>@<version>` of the started bot (null until it has started), plus `+sims=<n>` when `level` names a strength level of
+ * a search bot whose simulation count differs from the registered default (APP-003). `level` is a level id; none, an
+ * unknown id, a bot without a level table, no `levelSetup` (the shipped one has no tables) and a scenario where the bot does
+ * not search all mean the registered bot. A `levelSetup` passed here must be a stable value: a new one restarts the bot.
  *
  * The bot answers asynchronously: when the state changes, the computer is paused or the component unmounts while it
  * is still working, the pending request is aborted and its answer is discarded, never played.
  */
-export function useComputerOpponent(session: Session, scenarioId: string, balance: string[], seat: ComputerSeat | null, opts: { budgetMs?: number; speed?: ComputerSpeed; paused?: boolean; seed?: string; onMove?: (thinkMs: number) => void } = {}) {
+export function useComputerOpponent(session: Session, scenarioId: string, balance: string[], seat: ComputerSeat | null, opts: { budgetMs?: number; speed?: ComputerSpeed; paused?: boolean; seed?: string; onMove?: (thinkMs: number) => void; level?: string; levelSetup?: LevelSetup } = {}) {
   const [caption, setCaption] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [running, setRunning] = useState<Running | null>(null);
@@ -56,6 +60,8 @@ export function useComputerOpponent(session: Session, scenarioId: string, balanc
   const speed = opts.speed ?? 'normal';
   const paused = !!opts.paused;
   const seed = opts.seed ?? scenarioId;
+  const level = opts.level;
+  const levelSetup = opts.levelSetup ?? SHIPPED_LEVELS;
   // The caller passes a fresh array each render; the bot is restarted only when its contents change.
   const balanceKey = balance.join(',');
   const { state, engine } = session;
@@ -81,11 +87,16 @@ export function useComputerOpponent(session: Session, scenarioId: string, balanc
         })
       : Promise.resolve(resolveBot(bot));
     found
-      .then(async (runtime) => ({ runtime, botSession: await runtime.start({ scenario, side, engine, seed, ...(balance.length > 0 ? { balance } : {}) }) }))
-      .then(({ runtime, botSession }) => {
+      .then((registry) => {
+        // A search bot at a non-default level is built for that level; every other case plays the registered bot.
+        const built = level === undefined ? null : buildLevelBot(bot, level, levelSetup, scenarioId);
+        return { runtime: built?.runtime ?? registry, identity: built?.searching ? built.level : undefined };
+      })
+      .then(async ({ runtime, identity }) => ({ runtime, identity, botSession: await runtime.start({ scenario, side, engine, seed, ...(balance.length > 0 ? { balance } : {}) }) }))
+      .then(({ runtime, identity, botSession }) => {
         if (cancelled) return botSession.dispose();
         started = botSession;
-        setRunning({ session: botSession, rand: rngFor(seed, side, bot), version: `${runtime.id}@${runtime.version}` });
+        setRunning({ session: botSession, rand: rngFor(seed, side, bot), version: botIdentity(runtime, identity) });
       })
       .catch((e: unknown) => {
         if (cancelled) return;
@@ -98,7 +109,7 @@ export function useComputerOpponent(session: Session, scenarioId: string, balanc
       started?.dispose();
       setRunning(null);
     };
-  }, [scenarioId, side, bot, engine, seed, balanceKey]);
+  }, [scenarioId, side, bot, engine, seed, balanceKey, level, levelSetup]);
 
   useEffect(() => {
     if (!myTurn || side === null || paused || gaveUp || !running) return;
