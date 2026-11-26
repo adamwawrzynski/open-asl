@@ -8,7 +8,8 @@
  *  1. Exactly one legal action: that action is returned at once. Nothing is featurised or scored, no random draw is consumed and no
  *     clock is read.
  *  2. Otherwise the context vector (`contextFeatures` of the bot's own view, for the bot's seat) and one `candidateFeatures` per
- *     element of `req.legal` are computed with the engine of the session's `BotInit`, and `scoreCandidates` gives one logit per
+ *     element of `req.legal` are computed with the engine of the session's `BotInit` (the schema 2 pair, `contextFeaturesV2` and
+ *     `candidateFeaturesV2`, for a model whose `featureSchema` is 2, IMF-002), and `scoreCandidates` gives one logit per
  *     legal action.
  *  3. Temperature 0 (default): greedy. The highest logit is chosen; among equal highest logits the LOWEST index of `req.legal`.
  *     No random draw is consumed.
@@ -32,7 +33,9 @@ import { isSearchScenario } from '../search/scenarios';
 import { copySearchStats, newSearchStats } from '../search/stats';
 import type { SearchSession } from '../search/stats';
 import { candidateFeatures, contextFeatures } from './features';
+import { candidateFeaturesV2, contextFeaturesV2 } from './featuresV2';
 import { scoreCandidates } from './forward';
+import { isFeatureSchemaId } from './model';
 import type { ImitationModel } from './model';
 
 export interface ImitationConfig {
@@ -85,11 +88,11 @@ function validateModel(model: unknown): ImitationModel {
     Object.isFrozen(m) &&
     m.schema === 1 &&
     typeof m.hash === 'string' &&
-    typeof m.featureSchema === 'number' &&
+    isFeatureSchemaId(m.featureSchema) &&
     Array.isArray(m.contextEncoder) &&
     Array.isArray(m.candidateEncoder) &&
     Array.isArray(m.head);
-  if (!ok) throw bad('model must be a model returned by loadImitationModel (a frozen object with a hash); a path or a document is resolved by the host');
+  if (!ok) throw bad('model must be a model returned by loadImitationModel (a frozen object with a hash and a feature schema of 1 or 2); a path or a document is resolved by the host');
   return model as ImitationModel;
 }
 
@@ -136,6 +139,8 @@ export function makeImitationBot(config: ImitationConfig, runtime: ImitationRunt
     fallback: 'Heuristic 2 with base, outside the 14 search scenarios and after a failure of the scorer',
   };
   const hash = paramsHash(description);
+  // IMF-002: the bot featurises with the schema of the model it holds, so a schema 1 model plays exactly as before.
+  const features = model.featureSchema === 2 ? { context: contextFeaturesV2, candidate: candidateFeaturesV2 } : { context: contextFeatures, candidate: candidateFeatures };
 
   return {
     id: 'imit',
@@ -150,8 +155,8 @@ export function makeImitationBot(config: ImitationConfig, runtime: ImitationRunt
 
       /** The logits of `req.legal`; throws on a failure of featurising or scoring and on a bad result. */
       function logitsOf(req: BotChoose): number[] {
-        const context = contextFeatures(req.view, init.side, init.engine);
-        const candidates = req.legal.map((a) => candidateFeatures(req.view, a, init.side, init.engine));
+        const context = features.context(req.view, init.side, init.engine);
+        const candidates = req.legal.map((a) => features.candidate(req.view, a, init.side, init.engine));
         const logits = score(context, candidates, model);
         if (!Array.isArray(logits) || logits.length !== req.legal.length) {
           throw new Error(`the scorer returned ${Array.isArray(logits) ? logits.length : typeof logits} logits for ${req.legal.length} legal actions`);

@@ -5,10 +5,10 @@
  * ```
  * {
  *   "schema": 1,
- *   "featureSchema": <int, = FEATURE_SCHEMA>,
+ *   "featureSchema": <1 | 2>,                // the feature schema the model was trained with (IMF-002)
  *   "actionTypes": [<string>...],            // = ACTION_TYPES
- *   "contextFeatureNames": [<string>...],    // = CONTEXT_FEATURE_NAMES
- *   "candidateFeatureNames": [<string>...],  // = CANDIDATE_FEATURE_NAMES
+ *   "contextFeatureNames": [<string>...],    // = the context list of that schema: CONTEXT_FEATURE_NAMES (1) or CONTEXT_FEATURE_NAMES_V2 (2)
+ *   "candidateFeatureNames": [<string>...],  // = the candidate list of that schema: CANDIDATE_FEATURE_NAMES (1) or CANDIDATE_FEATURE_NAMES_V2 (2)
  *   "normalization": {                       // inputs are standardised: (x - mean) / max(std, 1e-6)
  *     "context":   { "mean": [..ctxDim], "std": [..ctxDim] },
  *     "candidate": { "mean": [..candDim], "std": [..candDim] }
@@ -44,8 +44,9 @@
  * `Math.fround(0.1)` = 0.10000000149011612 is accepted. The `useContext` switch of the trainer (the context-free baseline of IME-002) exists
  * only in the trainer: such a model is never exported and is not loadable.
  *
- * What the loader enforces (the first difference is named in the error): `schema` 1; `featureSchema`, `actionTypes` and both name
- * lists equal the code's; normalization lengths equal the dimensions and every number is finite and float32-exact (std too); the architecture chain
+ * What the loader enforces (the first difference is named in the error): `schema` 1; `featureSchema` 1 or 2 (anything else is refused),
+ * `actionTypes` equal the code's and both name lists equal the lists of THE SCHEMA THE MODEL NAMES (a list of the other schema, or of any
+ * size other than that schema's, is refused with a message that names both schemas); normalization lengths equal the dimensions and every number is finite and float32-exact (std too); the architecture chain
  * (each layer `in` is the previous `out`, head input = ctxOut + E + candOut, last head layer out 1, `activation` 'relu',
  * typeEmbedding vocab = ACTION_TYPES.length, first contextEncoder in = context length, first candidateEncoder in = candidate
  * numeric length, at least one layer in each encoder and in the head); at most `MAX_IMITATION_WEIGHTS` weights in all tensors
@@ -59,6 +60,25 @@
  */
 import { paramsHash } from '../util';
 import { ACTION_TYPES, CANDIDATE_FEATURE_NAMES, CONTEXT_FEATURE_NAMES, FEATURE_SCHEMA } from './features';
+import { CANDIDATE_FEATURE_NAMES_V2, CONTEXT_FEATURE_NAMES_V2, FEATURE_SCHEMA_V2 } from './featuresV2';
+
+/** The feature schemas a model may name: 1 (`FEATURE_SCHEMA`) and 2 (`FEATURE_SCHEMA_V2`). */
+export type FeatureSchemaId = 1 | 2;
+
+/** The name lists of one feature schema. */
+export interface FeatureLists {
+  readonly schema: FeatureSchemaId;
+  readonly contextNames: readonly string[];
+  readonly candidateNames: readonly string[];
+}
+
+/** The lists of the feature schemas, by schema number. */
+export const FEATURE_LISTS: Readonly<Record<FeatureSchemaId, FeatureLists>> = Object.freeze({
+  1: Object.freeze({ schema: FEATURE_SCHEMA as 1, contextNames: CONTEXT_FEATURE_NAMES, candidateNames: CANDIDATE_FEATURE_NAMES }),
+  2: Object.freeze({ schema: FEATURE_SCHEMA_V2 as 2, contextNames: CONTEXT_FEATURE_NAMES_V2, candidateNames: CANDIDATE_FEATURE_NAMES_V2 }),
+});
+
+export const isFeatureSchemaId = (v: unknown): v is FeatureSchemaId => v === 1 || v === 2;
 
 /** The size limit of IMP-005: the total count of all weights, biases and embedding values. */
 export const MAX_IMITATION_WEIGHTS = 200000;
@@ -92,7 +112,7 @@ export interface Normalization {
 
 export interface ImitationModel {
   readonly schema: 1;
-  readonly featureSchema: number;
+  readonly featureSchema: FeatureSchemaId;
   readonly actionTypes: readonly string[];
   readonly contextFeatureNames: readonly string[];
   readonly candidateFeatureNames: readonly string[];
@@ -116,13 +136,24 @@ const fail = (msg: string): never => {
 };
 const show = (v: unknown): string => (v === undefined ? 'missing' : JSON.stringify(v) ?? String(v));
 
-function checkNames(json: Rec, key: string, expected: readonly string[]): string[] {
+const sameList = (a: readonly unknown[], b: readonly string[]): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
+
+/**
+ * `json[key]` must equal `expected`, the list of the feature schema the model names. A list that is exactly the list of the OTHER schema is
+ * refused naming both schemas; any other difference is named at its first index.
+ */
+function checkNames(json: Rec, key: string, expected: readonly string[], schema?: { named: FeatureSchemaId; other: readonly string[] }): string[] {
   const got = json[key];
   if (!Array.isArray(got)) return fail(`${key} must be an array of names`);
+  if (schema !== undefined && !sameList(got, expected) && sameList(got, schema.other)) {
+    const otherSchema = schema.named === 1 ? 2 : 1;
+    return fail(`${key} is the list of feature schema ${otherSchema} (${got.length} names), but the model's featureSchema names feature schema ${schema.named} (${expected.length} names)`);
+  }
   const n = Math.max(got.length, expected.length);
   for (let i = 0; i < n; i++) {
     if (got[i] !== expected[i]) {
-      return fail(`${key}[${i}] is ${show(got[i])}, expected ${i < expected.length ? show(expected[i]) : 'no entry'}`);
+      const where = schema === undefined ? '' : ` (the list of feature schema ${schema.named})`;
+      return fail(`${key}[${i}] is ${show(got[i])}, expected ${i < expected.length ? show(expected[i]) : 'no entry'}${where}`);
     }
   }
   return got.slice() as string[];
@@ -239,14 +270,17 @@ function deepFreeze<T>(v: T): T {
 export function loadImitationModel(json: unknown): ImitationModel {
   if (!isRecord(json)) return fail('the model must be a JSON object');
   if (json['schema'] !== 1) return fail(`unknown schema ${show(json['schema'])}, only 1 is supported`);
-  if (json['featureSchema'] !== FEATURE_SCHEMA) {
-    return fail(`featureSchema is ${show(json['featureSchema'])}, the code has ${FEATURE_SCHEMA}`);
+  const featureSchema = json['featureSchema'];
+  if (!isFeatureSchemaId(featureSchema)) {
+    return fail(`featureSchema is ${show(featureSchema)}, the code has feature schemas ${FEATURE_SCHEMA} and ${FEATURE_SCHEMA_V2}`);
   }
+  const lists = FEATURE_LISTS[featureSchema];
+  const otherLists = FEATURE_LISTS[featureSchema === 1 ? 2 : 1];
   const actionTypes = checkNames(json, 'actionTypes', ACTION_TYPES);
-  const contextNames = checkNames(json, 'contextFeatureNames', CONTEXT_FEATURE_NAMES);
-  const candidateNames = checkNames(json, 'candidateFeatureNames', CANDIDATE_FEATURE_NAMES);
-  const ctxDim = CONTEXT_FEATURE_NAMES.length;
-  const candDim = CANDIDATE_FEATURE_NAMES.length;
+  const contextNames = checkNames(json, 'contextFeatureNames', lists.contextNames, { named: featureSchema, other: otherLists.contextNames });
+  const candidateNames = checkNames(json, 'candidateFeatureNames', lists.candidateNames, { named: featureSchema, other: otherLists.candidateNames });
+  const ctxDim = lists.contextNames.length;
+  const candDim = lists.candidateNames.length;
 
   const normContext = normalization(json, 'context', ctxDim);
   const normCandidate = normalization(json, 'candidate', candDim);
@@ -303,7 +337,7 @@ export function loadImitationModel(json: unknown): ImitationModel {
   const prov = provenance(json);
   const doc = {
     schema: 1,
-    featureSchema: FEATURE_SCHEMA,
+    featureSchema,
     actionTypes,
     contextFeatureNames: contextNames,
     candidateFeatureNames: candidateNames,
@@ -322,7 +356,7 @@ export function loadImitationModel(json: unknown): ImitationModel {
 
   return deepFreeze({
     schema: 1 as const,
-    featureSchema: FEATURE_SCHEMA,
+    featureSchema,
     actionTypes,
     contextFeatureNames: contextNames,
     candidateFeatureNames: candidateNames,
