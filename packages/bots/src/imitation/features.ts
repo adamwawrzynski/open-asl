@@ -102,7 +102,7 @@ export interface CandidateFeatures {
 
 // ---------------------------------------------------------------------------------------------------- per-view memo
 
-export interface ViewMemo {
+interface ViewMemo {
   env: QueryEnv;
   objectives: Map<SideId, HexId[]>;
   enemies: Map<SideId, Map<HexId, number>>;
@@ -225,7 +225,7 @@ export function positionOf(view: GameState, piece: Piece): HexId | undefined {
 }
 
 /** The firepower of a counter definition (see the file comment). */
-export function firepowerOf(def: CounterDef): number {
+function firepowerOf(def: CounterDef): number {
   switch (def.kind) {
     case 'squad':
     case 'hs':

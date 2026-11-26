@@ -17,7 +17,8 @@
  * the entered hex; MF is tracked along the chosen path for `turnsNeeded`), so its value for a hex equals the `cost` of
  * `findPath` from that hex up to floating point association (the sum is accumulated from the goal instead of from the start: differences
  * of the order 1e-15) and its turns equal `turnsNeeded` unless two paths of EXACTLY equal cost differ in MF (a tie that the threat
- * weights make vanishingly rare). The test `IMF-001` compares it with `findPath` on every step of 60 positions. The field only
+ * weights make rare: none on the real positions of the tests, one step in the synthetic views with cloned enemies, where the turns differ by
+ * one between the two equally cheap paths). The test `IMF-001` compares it with `findPath` on every step of 60 positions. The field only
  * advances until the hex asked for is settled, so a query near the goals or near the start stays cheap, and the answer for a hex never
  * depends on which hexes were asked before.
  *
@@ -41,7 +42,6 @@ import {
   candidateFeatures,
   contextFeatures,
   enemyCounts,
-  firepowerOf,
   hexesOf,
   memoOf,
   namedPieces,
@@ -108,7 +108,10 @@ interface Entry {
 
 const before = (x: Entry, y: Entry): boolean => x.cost < y.cost || (x.cost === y.cost && x.hex < y.hex);
 
-/** Binary min-heap on (cost, hex id), as the one of `findPath`: equal costs pop in hex id order. */
+/**
+ * Binary min-heap on (cost, hex id), a verbatim copy of `Heap` in `heuristic2/path.ts` (not exported there): equal costs pop in hex id
+ * order. If the tie-breaking of that `Heap` or the edge rules of `findPath` change, look here too (the `IMF-001` comparison with `findPath` is the guard).
+ */
 class MinHeap {
   private readonly a: Entry[] = [];
 
@@ -469,6 +472,8 @@ export function candidateFeaturesV2(view: GameState, action: Action, side: SideI
     targetFirers = side2.threat.sources(hex).length;
     targetTem = temOf(m2, env, hex);
     if (start !== undefined) temDelta = targetTem - temOf(m2, env, start);
+    // Mirrors schema 1 `enemyOnTarget`: only counters of kind `sw` are excluded, so guns and wrecks count, and the acting stack itself
+    // counts when the target hex is its own (a fire at its own hex, a step that ends where it stands).
     friendsOnTarget = friendCounts(side2, env, view, side).get(hex) ?? 0;
     const foes = enemyCounts(m, view, side);
     enemiesAdjacent = map

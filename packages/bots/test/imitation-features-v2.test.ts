@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { cubeToPixel } from '@asl/engine';
 import type { Action, Engine, GameState, HexId, QueryEnv, SideId } from '@asl/engine';
-import { iftColumn, moveState, statics } from '@asl/rules';
+import { newGame, scenarioById } from '@asl/content';
+import { iftColumn, moveState, redactState, statics } from '@asl/rules';
+import { SEARCH_SCENARIOS } from '../src/search/scenarios';
 import { expectedIftSeverity } from '../src/heuristic/fireScore';
 import { DEFAULT_PARAMS2 } from '../src/heuristic2/params';
 import { findPath } from '../src/heuristic2/path';
@@ -77,6 +79,87 @@ function walledEngine(engine: Engine, blocked: (env: QueryEnv, to: HexId) => boo
       };
     },
   } as unknown as Engine;
+}
+
+/** An engine whose `move.cost` and `unit.mf` are multiplied by `k` (the path costs of the field then exceed `PATH_COST_CAP` after a few hexes). */
+function inflatedEngine(engine: Engine, k: number): Engine {
+  return {
+    env: (v: GameState) => {
+      const e = engine.env(v);
+      return {
+        ...e,
+        query: (name: string, ctx: Record<string, unknown>, base: unknown) => {
+          const r = (e.query as (n: string, c: unknown, b: unknown) => unknown)(name, ctx, base);
+          return (name === 'move.cost' || name === 'unit.mf') && typeof r === 'number' && Number.isFinite(r) ? r * k : r;
+        },
+      };
+    },
+  } as unknown as Engine;
+}
+
+/**
+ * A copy of the view of `p` with an enemy piece (a clone of a visible one) on every hex that borders a goal hex without being one: the
+ * goal hexes can then be entered only from enemy-held hexes, which `findPath` never enters. Undefined when the position has no mover,
+ * no goal or no enemy infantry to clone, or the mover stands in the ring.
+ */
+function ringedView(p: Position): GameState | undefined {
+  const env = p.engine.env(p.view);
+  const { map, counters } = statics(env);
+  const goals = goalHexesOfSide(env, p.side);
+  const mover = [...(moveState(env)?.units ?? [])][0];
+  const template = Object.values(p.view.pieces).find((q) => q.side !== p.side && q.loc.kind === 'hex' && ['squad', 'hs', 'crew'].includes(counters[q.defId]?.kind ?? ''));
+  if (goals.length === 0 || mover === undefined || !template) return undefined;
+  const start = (p.view.pieces[mover]!.loc as { hex: HexId }).hex;
+  const goalSet = new Set(goals);
+  const ring = new Set<HexId>();
+  for (const g of goals) for (const n of map.neighbors(g)) if (map.hex(n) && !goalSet.has(n)) ring.add(n);
+  if (ring.has(start) || goalSet.has(start)) return undefined;
+  const pieces = { ...p.view.pieces };
+  [...ring].sort().forEach((h, i) => {
+    const id = `ring.${i}`;
+    pieces[id] = { ...template, id, loc: { kind: 'hex', hex: h } };
+  });
+  return { ...p.view, pieces };
+}
+
+/**
+ * The schema 2 path entries of every legal step of `p` (featurised in `view` with `engine`) against the real `findPath` run on the env of the
+ * same `engine` and `view`. Returns what was seen: steps, reachable ones, unreachable ones (the oracle says `reachable: false`) and capped ones
+ * (reachable with a cost above `PATH_COST_CAP`).
+ */
+function compareWithFindPath(p: Position, view: GameState, engine: Engine, exactTurns = true): { steps: number; reachable: number; unreachable: number; capped: number; turnTies: number } {
+  const seen = { steps: 0, reachable: 0, unreachable: 0, capped: 0, turnTies: 0 };
+  const env = engine.env(view);
+  const goals = goalHexesOfSide(env, p.side);
+  const units = [...(moveState(env)?.units ?? [])].sort();
+  if (goals.length === 0 || units.length === 0) return seen;
+  const enemies = enemyStacks(env, p.side, DEFAULT_PARAMS2);
+  const threat = buildThreatMap(env, p.side, DEFAULT_PARAMS2, enemies);
+  const start = (view.pieces[units[0]!]!.loc as { hex: HexId }).hex;
+  const pathOf = (from: HexId) => findPath(env, p.side, { units, from, goals, threat, enemies }, DEFAULT_PARAMS2);
+  const cap = (x: number): number => Math.min(PATH_COST_CAP, x);
+  const s = pathOf(start);
+  for (const a of stepsOf(p)) {
+    const f = cf2(view, a as Record<string, unknown>, p.side, engine);
+    const e = pathOf(a['to'] as HexId);
+    expect(at(f, 'hasPath')).toBe(1);
+    expect(at(f, 'goalReachable')).toBe(e.reachable ? 1 : 0);
+    expect(at(f, 'pathCostEnd')).toBeCloseTo(cap(e.cost), 9);
+    expect(at(f, 'pathCostDelta')).toBeCloseTo(cap(s.cost) - cap(e.cost), 9);
+    if (exactTurns) expect(at(f, 'pathTurnsEnd')).toBe(cap(e.turnsNeeded));
+    else if (at(f, 'pathTurnsEnd') !== cap(e.turnsNeeded)) {
+      // Two paths of EXACTLY equal cost but different MF (the cloned enemies of the synthetic views make the exposure symmetrical): both are
+      // cheapest paths and `findPath` and the backwards field keep a different one. The cost is equal (asserted above), the turns differ by one.
+      expect(Math.abs(at(f, 'pathTurnsEnd') - cap(e.turnsNeeded))).toBe(1);
+      seen.turnTies++;
+    }
+    for (const v of f) expect(Number.isFinite(v)).toBe(true);
+    seen.steps++;
+    if (e.reachable) seen.reachable++;
+    else seen.unreachable++;
+    if (e.reachable && e.cost > PATH_COST_CAP) seen.capped++;
+  }
+  return seen;
 }
 
 /** The legal `move.step` actions of a position with an end hex on the map. */
@@ -241,6 +324,98 @@ describe('[IMF-001] path features of a step', () => {
     const cost = (h: HexId): number => findPath(env, p.side, { units, from: h, goals, threat, enemies }, DEFAULT_PARAMS2).cost;
     expect(cost(a['to'] as HexId)).toBeLessThan(cost(b['to'] as HexId));
   }, 240_000);
+
+  it('[IMF-001] the cost field equals findPath also where the goal is unreachable or the cost is capped: goals behind enemy-held hexes, impassable goal hexes, costs above PATH_COST_CAP', async () => {
+    const seen = { ring: 0, wall: 0, capped: 0, steps: 0, ties: 0 };
+    for (const id of ['sk-s7', 'lma-6']) {
+      for (const p of await positionsOf(id)) {
+        // enemy-blocked: every hex that borders a goal hex holds an enemy stack, so no goal can be entered (findPath refuses to enter them)
+        const ringed = ringedView(p);
+        if (ringed) {
+          const r = compareWithFindPath(p, ringed, p.engine, false);
+          seen.ring += r.unreachable;
+          seen.steps += r.steps;
+          seen.ties += r.turnTies;
+        }
+        // impassable: no goal hex can be entered at all
+        const goals = new Set(goalHexesOfSide(p.engine.env(p.view), p.side));
+        if (goals.size > 0) {
+          const r = compareWithFindPath(p, p.view, walledEngine(p.engine, (_e, to) => goals.has(to)), false);
+          seen.wall += r.unreachable;
+          seen.steps += r.steps;
+          seen.ties += r.turnTies;
+        }
+        // capped: reachable, but dearer than the cap
+        const r = compareWithFindPath(p, p.view, inflatedEngine(p.engine, 40), false);
+        seen.capped += r.capped;
+        seen.steps += r.steps;
+        seen.ties += r.turnTies;
+      }
+    }
+    expect(seen.ring).toBeGreaterThan(0);
+    expect(seen.wall).toBeGreaterThan(0);
+    expect(seen.capped).toBeGreaterThan(0);
+    expect(seen.steps).toBeGreaterThan(100);
+    // exact-cost ties with a different MF are rare even in these synthetic views
+    expect(seen.ties).toBeLessThanOrEqual(seen.steps * 0.02);
+  }, 300_000);
+
+  it('[IMF-001] a wall between the stack and its goal: two steps one hex closer in a straight line with equal progress get different pathCostEnd, lower for the step next to the gap', async () => {
+    let found: { p: Position; engine: Engine; a: Action; b: Action; goals: HexId[]; fa: number[]; fb: number[] } | undefined;
+    let tried = 0;
+    for (const id of ['sk-s7', 'lma-6']) {
+      for (const p of await positionsOf(id)) {
+        if (found) break;
+        const env = p.engine.env(p.view);
+        const { map } = statics(env);
+        const goals = goalHexesOfSide(env, p.side);
+        const mover = [...(moveState(env)?.units ?? [])][0];
+        if (goals.length === 0 || mover === undefined) continue;
+        const start = (p.view.pieces[mover]!.loc as { hex: HexId }).hex;
+        const dist = (h: HexId): number => Math.min(...goals.map((g) => hexDistance(env, h, g)));
+        const dStart = dist(start);
+        if (dStart < 3) continue;
+        // the ring of hexes at distance k from the goal set separates the start from every goal; hexes at k + 1 are its outer side
+        const k = dStart - 2;
+        const closer = stepsOf(p).filter((a) => dist(a['to'] as HexId) === dStart - 1);
+        for (const a of closer) {
+          for (const b of closer) {
+            if (a === b || found) continue;
+            const gaps = map.neighbors(a['to'] as HexId).filter((h) => !!map.hex(h) && dist(h) === k && !map.neighbors(b['to'] as HexId).includes(h));
+            if (gaps.length === 0) continue;
+            const gap = gaps[0]!;
+            const engine = walledEngine(p.engine, (_e, to) => !!map.hex(to) && dist(to) === k && to !== gap);
+            const fa = cf2(p.view, a as Record<string, unknown>, p.side, engine);
+            const fb = cf2(p.view, b as Record<string, unknown>, p.side, engine);
+            tried++;
+            if (at(fa, 'progress') === at(fb, 'progress') && at(fa, 'goalReachable') === 1 && at(fb, 'goalReachable') === 1) found = { p, engine, a, b, goals, fa, fb };
+          }
+        }
+      }
+    }
+    expect(tried).toBeGreaterThan(0);
+    expect(found).toBeDefined();
+    const { p, engine, a, b, goals, fa, fb } = found!;
+    const env = p.engine.env(p.view);
+    const dist = (h: HexId): number => Math.min(...goals.map((g) => hexDistance(env, h, g)));
+    const mover = [...(moveState(env)?.units ?? [])][0]!;
+    const start = (p.view.pieces[mover]!.loc as { hex: HexId }).hex;
+    // both steps are one hex closer in a straight line and tie on progress ...
+    expect(dist(a['to'] as HexId)).toBe(dist(start) - 1);
+    expect(dist(b['to'] as HexId)).toBe(dist(start) - 1);
+    expect(at(fa, 'progress')).toBe(at(fb, 'progress'));
+    // ... but the wall makes the step next to the gap cheaper, and the real findPath says the same
+    expect(at(fa, 'pathCostEnd')).toBeLessThan(at(fb, 'pathCostEnd'));
+    expect(at(fa, 'pathCostDelta')).toBeGreaterThan(at(fb, 'pathCostDelta'));
+    const wenv = engine.env(p.view);
+    const enemies = enemyStacks(wenv, p.side, DEFAULT_PARAMS2);
+    const threat = buildThreatMap(wenv, p.side, DEFAULT_PARAMS2, enemies);
+    const units = [mover];
+    const wall = (h: HexId) => findPath(wenv, p.side, { units: [...(moveState(wenv)?.units ?? units)].sort(), from: h, goals: goalHexesOfSide(wenv, p.side), threat, enemies }, DEFAULT_PARAMS2);
+    expect(wall(a['to'] as HexId).cost).toBeLessThan(wall(b['to'] as HexId).cost);
+    expect(at(fa, 'pathCostEnd')).toBeCloseTo(Math.min(PATH_COST_CAP, wall(a['to'] as HexId).cost), 9);
+    expect(at(fb, 'pathCostEnd')).toBeCloseTo(Math.min(PATH_COST_CAP, wall(b['to'] as HexId).cost), 9);
+  }, 300_000);
 
   it('[IMF-001] unreachable goal: goalReachable 0, pathCostEnd and pathTurnsEnd at PATH_COST_CAP, pathCostDelta 0 and nothing infinite or NaN', async () => {
     const ps = await positionsOf('sk-s7');
@@ -472,6 +647,32 @@ describe('[IMF-001] hidden piece', () => {
     expect(at(h, 'unknownPiece')).toBe(1);
   }, 60_000);
 
+  it('[IMF-001] a known and an unknown piece in one action: the entries are those of the known piece alone and unknownPiece is 1; a ghost firing at a real hex has 0 piece-dependent entries', async () => {
+    const ps = await positionsOf('sk-s7');
+    const p = ps.find((q) => Object.values(q.view.pieces).some((z) => z.side === q.side && z.loc.kind === 'hex' && statics(q.engine.env(q.view)).counters[z.defId]?.kind === 'squad' && stepsOf(q).length > 0))!;
+    expect(p).toBeDefined();
+    const { map } = statics(p.engine.env(p.view));
+    const known = Object.values(p.view.pieces).find((z) => z.side === p.side && z.loc.kind === 'hex' && statics(p.engine.env(p.view)).counters[z.defId]?.kind === 'squad')!;
+    const from = (known.loc as { hex: HexId }).hex;
+    const hex = map.neighbors(from).find((h) => !!map.hex(h))!;
+    const ghost = 'ge.9.9.ge.999.1';
+    const solo = cf2(p.view, { type: 'fire', decl: { units: [known.id], sw: [], target: hex } }, p.side, p.engine);
+    const mixed = cf2(p.view, { type: 'fire', decl: { units: [known.id, ghost], sw: [], target: hex } }, p.side, p.engine);
+    expect(at(mixed, 'unknownPiece')).toBe(1);
+    expect(at(solo, 'unknownPiece')).toBe(0);
+    expect(at(solo, 'hasPath')).toBe(1);
+    CANDIDATE_FEATURE_NAMES_V2.forEach((n, i) => {
+      if (n !== 'unknownPiece') expect(mixed[i], n).toBe(solo[i]);
+    });
+    // a ghost alone firing at the same real hex: everything that depends on a piece is 0, what depends on the hex stays
+    const lone = cf2(p.view, { type: 'fire', decl: { units: [ghost], sw: [], target: hex } }, p.side, p.engine);
+    for (const n of ['nUnits', 'nSupportWeapons', 'unitObjDist', 'progress', 'firepower', 'range', 'hasPath', 'pathCostEnd', 'pathCostDelta', 'pathTurnsEnd', 'goalReachable', 'stepCos', 'fireSeverity', 'startX', 'startY', 'temDelta']) {
+      expect(at(lone, n), n).toBe(0);
+    }
+    expect(at(lone, 'unknownPiece')).toBe(1);
+    for (const n of ['targetTem', 'targetX', 'targetY', 'targetThreat', 'friendsOnTarget', 'enemiesAdjacent']) expect(at(lone, n), n).toBe(at(solo, n));
+  }, 120_000);
+
   it('[IMF-001] a piece the redacted view really hides (lma-4, enemy side) is unknown, a piece the view shows is not', () => {
     const { engine, owner, view, hidden } = hiddenPiecePosition();
     expect(view.pieces[hidden]).toBeUndefined();
@@ -539,3 +740,26 @@ describe('[IMF-001] purity', () => {
 function walledNone(engine: Engine): Engine {
   return walledEngine(engine, () => false);
 }
+
+describe('[IMF-001] smoke on every search scenario', () => {
+  it('[IMF-001] smoke: the schema 2 context and every candidate of the first decision of each of the 14 search scenarios are finite and nothing throws', () => {
+    expect(SEARCH_SCENARIOS).toHaveLength(14);
+    let actions = 0;
+    for (const id of SEARCH_SCENARIOS) {
+      const { engine, state } = newGame(scenarioById(id)!, 'smoke', { los: 'grid' });
+      const owner = engine.currentDecision(state)!.owner;
+      const view = redactState(engine, state, owner);
+      const ctx = contextFeaturesV2(view, owner, engine);
+      expect(ctx, id).toHaveLength(CONTEXT_FEATURE_NAMES_V2.length);
+      for (const v of ctx) expect(Number.isFinite(v), id).toBe(true);
+      for (const a of engine.legalActions(state, owner)) {
+        const f = candidateFeaturesV2(view, a, owner, engine);
+        expect(f.numeric, id).toHaveLength(CANDIDATE_FEATURE_NAMES_V2.length);
+        for (const v of f.numeric) expect(Number.isFinite(v), id).toBe(true);
+        expect(f.typeIndex).toBeLessThan(ACTION_TYPES.length);
+        actions++;
+      }
+    }
+    expect(actions).toBeGreaterThan(14);
+  }, 300_000);
+});
