@@ -30,11 +30,17 @@ beforeEach(() => registerBot(makeStubSearchBot({ sims: STUB_DEFAULT_SIMS })));
 afterEach(() => unregisterBot(STUB_BOT_ID));
 
 describe('the level table [APP-001]', () => {
-  it('is empty in the shipped code: dormant until a search bot is delivered', () => {
-    expect(SHIPPED_LEVELS.tables).toEqual({});
-    expect(SHIPPED_LEVELS.withheld).toEqual([]);
-    expect(SHIPPED_LEVELS.deps).toBeNull();
-    for (const id of Object.keys(BOTS)) expect(levelsFor(id)).toBeNull();
+  it('has no table in the shipped code for any bot but the delivered search bot: every other bot stays without levels', () => {
+    expect(Object.keys(SHIPPED_LEVELS.tables)).toEqual(['mcts2']);
+    for (const id of Object.keys(BOTS).filter((b) => b !== 'mcts2')) expect(levelsFor(id)).toBeNull();
+  });
+
+  it('is dormant without a table: a setup that has none offers no level and builds none', () => {
+    const dormant: LevelSetup = { tables: {}, deps: null, withheld: [] };
+    for (const id of Object.keys(BOTS)) {
+      expect(levelsFor(id, dormant)).toBeNull();
+      expect(buildLevelBot(id, undefined, dormant)).toBeNull();
+    }
   });
 
   it('lists the levels of a tabled, registered bot in increasing sims, and the default is the one flagged', () => {

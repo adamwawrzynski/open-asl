@@ -1,11 +1,12 @@
 import { findBot, type BotRuntime } from '@asl/bots';
+import { MCTS2_LEVELS, shippedLevelDeps } from './levelTables';
 import { WITHHELD_BOTS } from './withheldBots';
 
 /**
  * Strength levels of a search bot (app-search-bots, APP-001..APP-003, APP-005, APP-006). A level is an app-side
  * configuration of the one registered bot: it has an id, a label, a simulation count and the measured rating that the
- * leaderboard report gave it. The tables are data and are EMPTY in the shipped code: the mechanism is dormant until a
- * search bot is delivered (phase B fills a table and wires the real factory and predicate of `@asl/bots` into `deps`).
+ * leaderboard report gave it. The shipped tables are in `levelTables.ts` and the shipped setup wires the real factory and
+ * predicate of `@asl/bots` into `deps`; a test provides its own setup with a stub.
  */
 
 export interface Level {
@@ -41,14 +42,14 @@ export interface LevelDeps {
 export interface LevelSetup {
   /** Level tables by bot id. */
   tables: Readonly<Record<string, LevelTable>>;
-  /** Null until a search bot is delivered: no level can be built. */
+  /** Null: no level can be built (a setup without dependencies, e.g. a test of the dormant mechanism). */
   deps: LevelDeps | null;
   /** Bots the picker must not list. */
   withheld: readonly Withheld[];
 }
 
-/** The shipped setup: no table, no dependencies, nothing withheld, so the app behaves exactly as before. */
-export const SHIPPED_LEVELS: LevelSetup = { tables: {}, deps: null, withheld: WITHHELD_BOTS };
+/** The shipped setup: the table of `mcts2`, the real `@asl/bots` dependencies and the list of withheld bots. */
+export const SHIPPED_LEVELS: LevelSetup = { tables: { mcts2: MCTS2_LEVELS }, deps: shippedLevelDeps(), withheld: WITHHELD_BOTS };
 
 export const DEFAULT_BOUND_MS = 100;
 
