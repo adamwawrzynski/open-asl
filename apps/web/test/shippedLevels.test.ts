@@ -4,6 +4,8 @@ import { SHIPPED_LEVELS, buildLevelBot, botIdentity, defaultLevel, levelsFor, va
 
 /** The real table of `mcts2` and the real factory (no stubs): task 6.1 of app-search-bots [APP-001]. */
 const registered = findBot('mcts2')!;
+/** The table and its wiring as if the bot were not withheld: the withheld list (task 6.2, `levelBound.test.ts`) switches the whole bot off. */
+const OFFERED = { ...SHIPPED_LEVELS, withheld: [] };
 const registeredSims = registered.describe().params['sims'] as number;
 
 describe('the shipped level table of mcts2 [APP-001]', () => {
@@ -36,25 +38,25 @@ describe('the shipped level table of mcts2 [APP-001]', () => {
   });
 
   it('is offered for the registered mcts2 and for no other bot', () => {
-    expect(levelsFor('mcts2')).toBe(SHIPPED_LEVELS.tables['mcts2']);
+    expect(levelsFor('mcts2', OFFERED)).toBe(SHIPPED_LEVELS.tables['mcts2']);
     expect(Object.keys(SHIPPED_LEVELS.tables)).toEqual(['mcts2']);
-    expect(levelsFor('heuristic2')).toBeNull();
+    expect(levelsFor('heuristic2', OFFERED)).toBeNull();
   });
 
   it('builds the bot of every level; the default level is the registered bot itself', () => {
     for (const id of ['fast', 'standard', 'thorough']) {
-      const built = buildLevelBot('mcts2', id, SHIPPED_LEVELS, 'sk-s7')!;
+      const built = buildLevelBot('mcts2', id, OFFERED, 'sk-s7')!;
       expect(built.level.id).toBe(id);
       expect(built.runtime.describe().params['sims']).toBe(built.level.sims);
     }
-    expect(buildLevelBot('mcts2', 'standard', SHIPPED_LEVELS, 'sk-s7')!.runtime).toBe(registered);
-    expect(buildLevelBot('mcts2', undefined, SHIPPED_LEVELS, 'sk-s7')!.runtime).toBe(registered);
-    expect(buildLevelBot('mcts2', 'fast', SHIPPED_LEVELS, 'sk-s7')!.runtime).not.toBe(registered);
+    expect(buildLevelBot('mcts2', 'standard', OFFERED, 'sk-s7')!.runtime).toBe(registered);
+    expect(buildLevelBot('mcts2', undefined, OFFERED, 'sk-s7')!.runtime).toBe(registered);
+    expect(buildLevelBot('mcts2', 'fast', OFFERED, 'sk-s7')!.runtime).not.toBe(registered);
   });
 
   it('identifies a non-default level by its simulation count and the default by the registry identity [APP-003]', () => {
-    const fast = buildLevelBot('mcts2', 'fast', SHIPPED_LEVELS, 'sk-s7')!;
-    const standard = buildLevelBot('mcts2', 'standard', SHIPPED_LEVELS, 'sk-s7')!;
+    const fast = buildLevelBot('mcts2', 'fast', OFFERED, 'sk-s7')!;
+    const standard = buildLevelBot('mcts2', 'standard', OFFERED, 'sk-s7')!;
     expect(botIdentity(fast.runtime, fast.level)).toBe(`mcts2@${registered.version}+sims=8`);
     expect(botIdentity(standard.runtime, standard.level)).toBe(`mcts2@${registered.version}`);
   });

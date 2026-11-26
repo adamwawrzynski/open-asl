@@ -6,7 +6,7 @@ import { BOT_CHOICES, registerBot, unregisterBot, type BotRuntime } from '@asl/b
 import { scenarioById } from '@asl/content';
 import { ModelPicker } from '../src/match/ModelPicker';
 import { LevelSetupContext } from '../src/ai/levelSetup';
-import type { LevelSetup } from '../src/ai/levels';
+import { SHIPPED_LEVELS, type LevelSetup } from '../src/ai/levels';
 import { forgetRemoteBots } from '../src/ai/remoteBots';
 import { STUB_BOT_ID, STUB_DEFAULT_SIMS, makeStubSearchBot, stubSearchesIn } from './helpers/stubSearchBot';
 
@@ -202,16 +202,18 @@ describe('withheld bots and dormancy [APP-006]', () => {
     expect(host.querySelectorAll('select')).toHaveLength(1);
     expect(strength()).toBeNull();
     expect(hasNote()).toBe(false);
-    expect(builtIn()).toEqual(BOT_CHOICES.map((b) => b.id));
+    // The shipped setup withholds `mcts2` (task 6.2): every other built-in bot is listed, as before.
+    expect(builtIn()).toEqual(BOT_CHOICES.map((b) => b.id).filter((id) => id !== 'mcts2'));
     // A fixed baseline, not only the picker compared with itself: the built-in bots as they are today, no greyed option,
     // and the picker's parts in their old order (bot select, then the two "add" rows).
-    expect(builtIn()).toEqual(['random', 'pass', 'heuristic', 'heuristic2', 'heuristic2-t0', 'heuristic2-d1', 'heuristic2-d2', 'heuristic2-f1', 'mcts2', 'heuristic2-v20']);
+    expect(builtIn()).toEqual(['random', 'pass', 'heuristic', 'heuristic2', 'heuristic2-t0', 'heuristic2-d1', 'heuristic2-d2', 'heuristic2-f1', 'heuristic2-v20']);
     expect([...botSelect().options].some((o) => o.disabled)).toBe(false);
     expect(botSelect().querySelectorAll('optgroup')).toHaveLength(1);
     expect([...host.querySelector('.model-picker')!.children].map((c) => `${c.tagName}.${c.className}`)).toEqual(['SELECT.', 'DIV.model-picker-add', 'DIV.model-picker-add']);
-    await render({ initial: 'random', scenarioId: SEARCH, side: sideOf(SEARCH), provide: setup });
+    // (the injected setups keep the shipped withheld list: the real `mcts2` is registered and withheld in the app)
+    await render({ initial: 'random', scenarioId: SEARCH, side: sideOf(SEARCH), provide: { ...setup, withheld: SHIPPED_LEVELS.withheld } });
     expect(host.innerHTML).toBe(before);
-    await render({ initial: 'random', scenarioId: SEARCH, side: sideOf(SEARCH), provide: { ...setup, withheld: [{ id: STUB_BOT_ID, reason: 'too slow' }] } });
+    await render({ initial: 'random', scenarioId: SEARCH, side: sideOf(SEARCH), provide: { ...setup, withheld: [...SHIPPED_LEVELS.withheld, { id: STUB_BOT_ID, reason: 'too slow' }] } });
     expect(host.innerHTML).toBe(before);
     // The tabled bot itself, chosen while it is not registered, gets no selector and no note either.
     await render({ initial: STUB_BOT_ID, scenarioId: FALLBACK, side: sideOf(FALLBACK), provide: setup });
