@@ -1156,6 +1156,139 @@ describe('[IMF-001] cost of many candidates (R5b 2.5)', () => {
     expect(compared).toBeGreaterThan(120);
   }, 300_000);
 
+  /** The farthest map hex (by hex distance) from `from`: a target that makes the path features of a fire at it depend on the whole cost field. */
+  const farthest = (env: QueryEnv, from: HexId): HexId => {
+    let best = from;
+    let bd = -1;
+    for (const h of statics(env).map.hexes()) {
+      const d = hexDistance(env, from, h.id);
+      if (d > bd) {
+        bd = d;
+        best = h.id;
+      }
+    }
+    return best;
+  };
+
+  /**
+   * Featurises a fire of `A` alone and a fire of `B` alone, at the farthest hex from `A`, on ONE view (the second call may reuse a field of the first)
+   * and checks: the two build `fields` cost fields (so they are not merged), every vector equals the same action featurised alone on a fresh view, and
+   * the path entries of each equal the real `findPath` run for that unit alone from the target hex and from its own start hex.
+   */
+  function separate(p: Position, view: GameState, A: string, B: string, fields: number): boolean {
+    const env = p.engine.env(view);
+    const goals = goalHexesOfSide(env, p.side);
+    if (goals.length === 0) return false; // a side without goal hexes has no path entries
+    const target = farthest(env, (view.pieces[A]!.loc as { hex: HexId }).hex);
+    const shot = (u: string): Record<string, unknown> => ({ type: 'fire', decl: { units: [u], sw: [], target } });
+    const shared = { ...view };
+    const fa = cf2(shared, shot(A), p.side, p.engine);
+    const fb = cf2(shared, shot(B), p.side, p.engine);
+    expect(at(fa, 'hasPath')).toBe(1);
+    expect(at(fb, 'hasPath')).toBe(1);
+    expect(costFieldCount(shared, p.side, p.engine)).toBe(fields);
+    expect(fa).toEqual(cf2({ ...view }, shot(A), p.side, p.engine));
+    expect(fb).toEqual(cf2({ ...view }, shot(B), p.side, p.engine));
+    const enemies = enemyStacks(env, p.side, DEFAULT_PARAMS2);
+    const threat = buildThreatMap(env, p.side, DEFAULT_PARAMS2, enemies);
+    const cap = (x: number): number => Math.min(PATH_COST_CAP, x);
+    for (const [u, f] of [[A, fa], [B, fb]] as const) {
+      const from = (view.pieces[u]!.loc as { hex: HexId }).hex;
+      const pathOf = (h: HexId) => findPath(env, p.side, { units: [u], from: h, goals, threat, enemies }, DEFAULT_PARAMS2);
+      const e = pathOf(target);
+      const st = pathOf(from);
+      expect(at(f, 'goalReachable'), u).toBe(e.reachable ? 1 : 0);
+      expect(at(f, 'pathCostEnd'), u).toBeCloseTo(cap(e.cost), 9);
+      expect(at(f, 'pathCostDelta'), u).toBeCloseTo(cap(st.cost) - cap(e.cost), 9);
+      expect(at(f, 'pathTurnsEnd'), u).toBe(cap(e.turnsNeeded));
+    }
+    return true;
+  }
+
+  it('[IMF-001] units that differ in MF per turn (one carries support weapons) do not share a cost field and each gets the findPath values of its own', async () => {
+    let checked = 0;
+    for (const id of ['sk-s7', 'lma-6', 'sk-s28']) {
+      for (const p of await positionsOf(id)) {
+        const env = p.engine.env(p.view);
+        const { map, counters } = statics(env);
+        const mine = Object.values(p.view.pieces).filter((q) => q.side === p.side && q.loc.kind === 'hex' && !!map.hex(q.loc.hex) && counters[q.defId]?.kind === 'squad');
+        const sig = (q: Piece): string => q.defId + JSON.stringify(Object.entries(q.tags).sort());
+        const a = mine[0];
+        const b = a && mine.find((q) => q.id !== a.id && sig(q) === sig(a));
+        if (!a || !b) continue;
+        // give `b` every support weapon of the side until its MF per turn falls below `a`'s
+        const mf = (v: GameState, u: string): number => p.engine.env(v).query('unit.mf', { unit: u, stack: [u], doubleTime: false }, 0);
+        const patch: Record<string, Piece> = {};
+        let view = p.view;
+        for (const w of Object.values(p.view.pieces).filter((q) => q.side === p.side && counters[q.defId]?.kind === 'sw')) {
+          patch[w.id] = { ...w, loc: { kind: 'held', by: b.id } };
+          view = withPieces(p.view, patch);
+          if (mf(view, b.id) < mf(view, a.id)) break;
+        }
+        if (!(mf(view, b.id) < mf(view, a.id))) continue;
+        if (separate(p, view, a.id, b.id, 2)) checked++;
+      }
+    }
+    expect(checked).toBeGreaterThan(0);
+  }, 300_000);
+
+  it('[IMF-001] units of one definition that differ in a tag do not share a cost field and each gets the findPath values of its own', async () => {
+    let checked = 0;
+    for (const id of ['sk-s7', 'lma-6']) {
+      for (const p of await positionsOf(id)) {
+        const { map, counters } = statics(p.engine.env(p.view));
+        const mine = Object.values(p.view.pieces).filter((q) => q.side === p.side && q.loc.kind === 'hex' && !!map.hex(q.loc.hex) && counters[q.defId]?.kind === 'squad');
+        const a = mine[0];
+        const b = a && mine.find((q) => q.id !== a.id && q.defId === a.defId && JSON.stringify(Object.entries(q.tags).sort()) === JSON.stringify(Object.entries(a.tags).sort()));
+        if (!a || !b) continue;
+        if (separate(p, withPieces(p.view, { [b.id]: tagged(b, { marker: true }) }), a.id, b.id, 2)) checked++;
+      }
+    }
+    expect(checked).toBeGreaterThan(0);
+  }, 300_000);
+
+  it('[IMF-001] infantry units of different counter definitions with the same tags and MF per turn do not share a cost field and each gets the findPath values of its own', async () => {
+    let checked = 0;
+    for (const id of ['sk-s7', 'lma-6', 'sk-s28']) {
+      for (const p of await positionsOf(id)) {
+        const { map, counters } = statics(p.engine.env(p.view));
+        const mine = Object.values(p.view.pieces).filter((q) => q.side === p.side && q.loc.kind === 'hex' && !!map.hex(q.loc.hex) && ['squad', 'hs', 'crew'].includes(counters[q.defId]?.kind ?? ''));
+        const a = mine[0];
+        const b = a && mine.find((q) => q.defId !== a.defId);
+        if (!a || !b) continue;
+        const view = withPieces(p.view, { [b.id]: { ...b, tags: { ...a.tags } } });
+        const mf = (u: string): number => p.engine.env(view).query('unit.mf', { unit: u, stack: [u], doubleTime: false }, 0);
+        if (mf(a.id) !== mf(b.id)) continue;
+        if (separate(p, view, a.id, b.id, 2)) checked++;
+      }
+    }
+    expect(checked).toBeGreaterThan(0);
+  }, 300_000);
+
+  it('[IMF-001] a vehicle and an infantry unit, and two vehicles of one definition, do not share a cost field and each gets the findPath values of its own', async () => {
+    let pairs = 0;
+    let mixed = 0;
+    for (const id of ['sk-s28', 'lma-8', 'demo-armor']) {
+      for (const p of await positionsOf(id, 60)) {
+        const { map, counters } = statics(p.engine.env(p.view));
+        const mine = Object.values(p.view.pieces).filter((q) => q.side === p.side && q.loc.kind === 'hex' && !!map.hex(q.loc.hex));
+        const vehicles = mine.filter((q) => counters[q.defId]?.kind === 'vehicle');
+        const squad = mine.find((q) => counters[q.defId]?.kind === 'squad');
+        const v0 = vehicles[0];
+        const v1 = v0 && vehicles.find((q) => q.id !== v0.id && q.defId === v0.defId);
+        if (v0 && v1 && pairs < 3) {
+          // the same tags too: only the identity of the vehicle tells them apart
+          if (separate(p, withPieces(p.view, { [v1.id]: { ...v1, tags: { ...v0.tags } } }), v0.id, v1.id, 2)) pairs++;
+        }
+        if (v0 && squad && mixed < 3) {
+          if (separate(p, p.view, v0.id, squad.id, 2)) mixed++;
+        }
+      }
+    }
+    expect(pairs).toBeGreaterThan(0);
+    expect(mixed).toBeGreaterThan(0);
+  }, 300_000);
+
   it('[IMF-001] unit sets of the same kinds, tags and MF per turn share one cost field: [a], [b] and [a, b] of two identical squads build one', async () => {
     let shared = 0;
     for (const id of ['sk-s7', 'lma-6', 'sk-s28']) {
