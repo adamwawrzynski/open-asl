@@ -11,8 +11,8 @@ import { gunzipSync } from 'node:zlib';
 import { MIRROR } from '@asl/engine';
 import type { SideId } from '@asl/engine';
 import { SEARCH_SCENARIOS, isSearchScenario } from '../src/search/scenarios';
-import { actionKey, candidateFeatures, contextFeatures, decisionSample } from '../src/imitation';
-import type { CandidateFeatures } from '../src/imitation';
+import { actionKey, candidateFeatures, candidateFeaturesV2, contextFeatures, contextFeaturesV2, decisionSample, isFeatureSchemaId } from '../src/imitation';
+import type { CandidateFeatures, FeatureSchemaId } from '../src/imitation';
 import { replayVerified } from './gate-extract';
 import type { GateRecord } from './gate-extract';
 
@@ -99,6 +99,17 @@ export interface ExtractOptions {
   teacher: TeacherId;
   /** Test seam: the decision sample function (default: unit A's `decisionSample`). */
   sampler?: typeof decisionSample;
+  /**
+   * The feature schema of the vectors (IMF-003): 1 (default, the R5 `contextFeatures` / `candidateFeatures`) or 2 (`contextFeaturesV2` /
+   * `candidateFeaturesV2`). It changes the vectors and nothing else: the decisions, the chosen index, the metadata and the counts are those of the replay.
+   */
+  featureSchema?: FeatureSchemaId;
+}
+
+/** The feature functions of a schema; refuses a schema that is not 1 or 2 (`undefined` is 1). */
+function featuresOf(schema: unknown): { context: typeof contextFeatures; candidate: typeof candidateFeatures } {
+  if (schema !== undefined && !isFeatureSchemaId(schema)) throw new Error(`unknown feature schema ${JSON.stringify(schema)}: the extractor knows 1 and 2`);
+  return schema === 2 ? { context: contextFeaturesV2, candidate: candidateFeaturesV2 } : { context: contextFeatures, candidate: candidateFeatures };
 }
 
 /** The record's seed without a trailing `MIRROR` suffix, and whether the game is the mirrored variant (flag or suffix). */
@@ -116,6 +127,7 @@ function excludedResult(reason: string, teacherSeen: TeacherSeen[]): ExtractResu
  * that had more than one legal action, or why the game gives none. Pure and deterministic.
  */
 export function extractDecisions(rec: DecisionRecord, opts: ExtractOptions): ExtractResult {
+  const features = featuresOf(opts.featureSchema);
   const seats = Object.entries(rec.bots);
   const sameId = seats.filter(([, b]) => b.id === opts.teacher.id);
   const teacherSeen: TeacherSeen[] = [...new Set(sameId.map(([, b]) => b.paramsHash ?? ''))].sort().map((h) => ({ id: opts.teacher.id, paramsHash: h === '' ? null : h }));
@@ -158,8 +170,8 @@ export function extractDecisions(rec: DecisionRecord, opts: ExtractOptions): Ext
       return;
     }
     samples.push({
-      context: contextFeatures(d.view, side, engine),
-      candidates: d.legal.map((a) => candidateFeatures(d.view, a, side, engine)),
+      context: features.context(d.view, side, engine),
+      candidates: d.legal.map((a) => features.candidate(d.view, a, side, engine)),
       chosen,
       meta: { scenario: rec.scenarioId, seed: rec.seed, baseSeed, mirror, turn: state.turn, decisionIndex: index, side, actionType: action.type },
     });
@@ -195,6 +207,7 @@ const emptyCounts = (): ScenarioCounts => ({ games: 0, used: 0, samples: 0, forc
 
 /** Extracts `records` in the order given. Deterministic: samples in record order, decision order within a game. */
 export function extractAll(records: Iterable<DecisionRecord>, opts: ExtractOptions): DecisionOutput {
+  featuresOf(opts.featureSchema); // refused before any record is read, also for an empty list
   const samples: DecisionRow[] = [];
   const total = emptyCounts();
   const seen = new Map<string, ScenarioCounts>();

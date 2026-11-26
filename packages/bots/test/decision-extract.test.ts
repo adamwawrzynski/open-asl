@@ -4,7 +4,7 @@ import { MIRROR, hashValue } from '@asl/engine';
 import type { Action, Engine, GameState } from '@asl/engine';
 import { redactState } from '@asl/rules';
 import { rngFor } from '../src';
-import { CONTEXT_FEATURE_NAMES, CANDIDATE_FEATURE_NAMES, actionKey, candidateFeatures, contextFeatures, decisionSample } from '../src/imitation';
+import { CONTEXT_FEATURE_NAMES, CANDIDATE_FEATURE_NAMES, CANDIDATE_FEATURE_NAMES_V2, CONTEXT_FEATURE_NAMES_V2, actionKey, candidateFeatures, candidateFeaturesV2, contextFeatures, contextFeaturesV2, decisionSample } from '../src/imitation';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -339,5 +339,65 @@ describe('[IMD-003] who the teacher is: both seats, and the params hash', () => 
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('[IMF-003] the feature schema is a parameter of the extractor', () => {
+  const { rec, engine, states, sides } = recordOf('sk-s7', 'imf3-a');
+  const teacher = sides[0]!;
+  const multi = rec.actions.map((a, i) => ({ i, a })).filter((x) => x.a.side === teacher && engine.legalActions(states[x.i]!, teacher).length > 1);
+
+  it('[IMF-003] with no schema and with schema 1 the samples are the R5 ones, byte for byte (JSON)', () => {
+    const none = JSON.stringify(extractDecisions(rec, OPTS));
+    expect(JSON.stringify(extractDecisions(rec, { ...OPTS, featureSchema: 1 }))).toBe(none);
+    expect(none.length).toBeGreaterThan(1000);
+  });
+
+  it('[IMF-003] schema 2 gives the vectors of contextFeaturesV2 and candidateFeaturesV2 of the same view and legal list, of the schema 2 sizes', () => {
+    const out = extractDecisions(rec, { ...OPTS, featureSchema: 2 });
+    expect(out.excluded).toBeNull();
+    expect(out.samples).toHaveLength(multi.length);
+    out.samples.forEach((s, j) => {
+      const d = decisionSample(engine, states[multi[j]!.i]!, teacher);
+      expect(s.context).toEqual(contextFeaturesV2(d.view, teacher, engine));
+      expect(s.context).toHaveLength(CONTEXT_FEATURE_NAMES_V2.length);
+      expect(s.candidates).toEqual(d.legal.map((a) => candidateFeaturesV2(d.view, a, teacher, engine)));
+      for (const c of s.candidates) expect(c.numeric).toHaveLength(CANDIDATE_FEATURE_NAMES_V2.length);
+    });
+    expect(CONTEXT_FEATURE_NAMES_V2.length).toBeGreaterThan(CONTEXT_FEATURE_NAMES.length);
+    expect(CANDIDATE_FEATURE_NAMES_V2.length).toBeGreaterThan(CANDIDATE_FEATURE_NAMES.length);
+  });
+
+  it('[IMF-003] the schema changes only the vectors: counts, chosen index, metadata, candidate count and type index are those of schema 1', () => {
+    const one = extractDecisions(rec, { ...OPTS, featureSchema: 1 });
+    const two = extractDecisions(rec, { ...OPTS, featureSchema: 2 });
+    expect(two.counts).toEqual(one.counts);
+    expect(two.excluded).toEqual(one.excluded);
+    expect(two.teacherSeen).toEqual(one.teacherSeen);
+    expect(two.samples.length).toBe(one.samples.length);
+    two.samples.forEach((s, j) => {
+      const r5 = one.samples[j]!;
+      expect(s.chosen).toBe(r5.chosen);
+      expect(s.meta).toEqual(r5.meta);
+      expect(s.candidates.map((c) => c.typeIndex)).toEqual(r5.candidates.map((c) => c.typeIndex));
+      // the schema 2 vectors extend the schema 1 ones: the first entries are the R5 values
+      expect(s.context.slice(0, CONTEXT_FEATURE_NAMES.length)).toEqual(r5.context);
+      s.candidates.forEach((c, k) => expect(c.numeric.slice(0, CANDIDATE_FEATURE_NAMES.length)).toEqual(r5.candidates[k]!.numeric));
+    });
+  });
+
+  it('[IMF-003] extractAll passes the schema through, and the counts do not depend on it', () => {
+    const other = recordOf('lma-10', 's15', { mirror: true }).rec;
+    const one = extractAll([rec, other], { ...OPTS, featureSchema: 1 });
+    const two = extractAll([rec, other], { ...OPTS, featureSchema: 2 });
+    expect(two.total).toEqual(one.total);
+    expect(two.perScenario).toEqual(one.perScenario);
+    expect(two.samples[0]!.context).toHaveLength(CONTEXT_FEATURE_NAMES_V2.length);
+    expect(one.samples[0]!.context).toHaveLength(CONTEXT_FEATURE_NAMES.length);
+    expect(JSON.stringify(extractAll([rec, other], { ...OPTS, featureSchema: 2 }))).toBe(JSON.stringify(two));
+  });
+
+  it('[IMF-003] a schema that is not 1 or 2 is refused, naming it', () => {
+    for (const bad of [0, 3, 1.5, '2', null]) expect(() => extractDecisions(rec, { ...OPTS, featureSchema: bad as never }), String(bad)).toThrow(/feature schema/);
   });
 });
