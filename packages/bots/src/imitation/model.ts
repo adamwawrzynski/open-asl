@@ -1,0 +1,338 @@
+/**
+ * The imitation model artifact (IMP-002) and its validating loader. THIS COMMENT IS THE SINGLE SOURCE OF TRUTH of the format:
+ * the Python trainer writes it, `loadImitationModel` reads it, `forward.ts` evaluates it.
+ *
+ * ```
+ * {
+ *   "schema": 1,
+ *   "featureSchema": <int, = FEATURE_SCHEMA>,
+ *   "actionTypes": [<string>...],            // = ACTION_TYPES
+ *   "contextFeatureNames": [<string>...],    // = CONTEXT_FEATURE_NAMES
+ *   "candidateFeatureNames": [<string>...],  // = CANDIDATE_FEATURE_NAMES
+ *   "normalization": {                       // inputs are standardised: (x - mean) / max(std, 1e-6)
+ *     "context":   { "mean": [..ctxDim], "std": [..ctxDim] },
+ *     "candidate": { "mean": [..candDim], "std": [..candDim] }
+ *   },
+ *   "architecture": {
+ *     "activation": "relu",                  // the only allowed value in schema 1
+ *     "contextEncoder":   [ {"in": ctxDim, "out": h1}, {"in": h1, "out": h2}, ... ],   // >= 1 dense layers, relu after EVERY layer
+ *     "typeEmbedding":    { "vocab": ACTION_TYPES.length, "dim": E },
+ *     "candidateEncoder": [ {"in": candDim, "out": g1}, ... ],                          // >= 1 dense layers, relu after EVERY layer
+ *     "head":             [ {"in": h_last + E + g_last, "out": k1}, ..., {"in": k_last, "out": 1} ]   // relu after every layer except the last (linear, one logit)
+ *   },
+ *   "weights": {                             // each tensor: { "shape": [...], "data": [<number>...] } row-major
+ *     "contextEncoder.0.weight": {shape:[out,in], data:[...]}, "contextEncoder.0.bias": {shape:[out], data:[...]}, ...,
+ *     "typeEmbedding.weight": {shape:[vocab, dim], data:[...]},
+ *     "candidateEncoder.0.weight": ..., "candidateEncoder.0.bias": ..., ...,
+ *     "head.0.weight": ..., "head.0.bias": ...
+ *   },
+ *   "provenance": { "datasetHash": string, "seedPrefix": string, "games": number, "samples": number, "configHash": string,
+ *                   "libraries": {...}, "trainerCommit": string, "engineCommit": string }
+ * }
+ * ```
+ *
+ * Dense layer: `y = W x + b` with `W` of shape `[out, in]` (PyTorch `nn.Linear` layout: `y_j = sum_i W[j][i] x_i + b_j`).
+ * Score of candidate c in context x:
+ *   `ctx   = relu-MLP_ctx(norm_ctx(x))`
+ *   `cand  = concat(typeEmbedding[typeIndex_c], relu-MLP_cand(norm_cand(numeric_c)))`
+ *   `logit_c = head(concat(ctx, cand))`
+ * The concatenation order is `[ctx, embedding, candidateEncoding]` (head `in` = ctxOut + E + candOut, in this order).
+ * Values in `data` are JSON numbers that round-trip exactly to float32 (the loader stores float32 in `Float32Array`; the
+ * forward pass accumulates in float64). The loader ENFORCES this: every tensor value and every `normalization` mean and std must
+ * satisfy `Math.fround(x) === x` (so no overflow to Infinity, no underflow to 0 and no rounding); the writer must therefore
+ * print float32 values (the Python trainer: `float(np.float32(x))` before dumping to JSON), e.g. 0.1 is refused and
+ * `Math.fround(0.1)` = 0.10000000149011612 is accepted. The `useContext` switch of the trainer (the context-free baseline of IME-002) exists
+ * only in the trainer: such a model is never exported and is not loadable.
+ *
+ * What the loader enforces (the first difference is named in the error): `schema` 1; `featureSchema`, `actionTypes` and both name
+ * lists equal the code's; normalization lengths equal the dimensions and every number is finite and float32-exact (std too); the architecture chain
+ * (each layer `in` is the previous `out`, head input = ctxOut + E + candOut, last head layer out 1, `activation` 'relu',
+ * typeEmbedding vocab = ACTION_TYPES.length, first contextEncoder in = context length, first candidateEncoder in = candidate
+ * numeric length, at least one layer in each encoder and in the head); at most `MAX_IMITATION_WEIGHTS` weights in all tensors
+ * (checked from the architecture before any tensor is read); every tensor present with the exact shape and `data.length`, all
+ * values finite float32-exact numbers; no unknown tensor. Unknown top-level keys are ignored and are not part of the hash.
+ *
+ * The result is deep-frozen: objects and arrays are frozen. The `Float32Array` tensors cannot be frozen element-wise (JavaScript
+ * refuses to freeze a non-empty typed array), so their containers are frozen and their contents must be treated as read-only.
+ * `hash` is `paramsHash` (sha256 of the canonical, key-order independent JSON) of the validated whole model document, so any
+ * change of one weight, one name or the provenance changes it.
+ */
+import { paramsHash } from '../util';
+import { ACTION_TYPES, CANDIDATE_FEATURE_NAMES, CONTEXT_FEATURE_NAMES, FEATURE_SCHEMA } from './features';
+
+/** The size limit of IMP-005: the total count of all weights, biases and embedding values. */
+export const MAX_IMITATION_WEIGHTS = 200000;
+
+/** The standardisation floor: `(x - mean) / max(std, STD_FLOOR)`. */
+export const IMITATION_STD_FLOOR = 1e-6;
+
+/** One dense layer: `y = W x + b`, `weight` row-major `[out, in]`. */
+export interface DenseLayer {
+  readonly in: number;
+  readonly out: number;
+  readonly weight: Float32Array;
+  readonly bias: Float32Array;
+}
+
+export interface ImitationProvenance {
+  readonly datasetHash: string;
+  readonly seedPrefix: string;
+  readonly games: number;
+  readonly samples: number;
+  readonly configHash: string;
+  readonly libraries: Readonly<Record<string, unknown>>;
+  readonly trainerCommit: string;
+  readonly engineCommit: string;
+}
+
+export interface Normalization {
+  readonly mean: readonly number[];
+  readonly std: readonly number[];
+}
+
+export interface ImitationModel {
+  readonly schema: 1;
+  readonly featureSchema: number;
+  readonly actionTypes: readonly string[];
+  readonly contextFeatureNames: readonly string[];
+  readonly candidateFeatureNames: readonly string[];
+  readonly normalization: { readonly context: Normalization; readonly candidate: Normalization };
+  readonly contextEncoder: readonly DenseLayer[];
+  /** `weight` is row-major `[vocab, dim]`. */
+  readonly typeEmbedding: { readonly vocab: number; readonly dim: number; readonly weight: Float32Array };
+  readonly candidateEncoder: readonly DenseLayer[];
+  readonly head: readonly DenseLayer[];
+  readonly provenance: ImitationProvenance;
+  /** Total number of weight values over all tensors. */
+  readonly weightCount: number;
+  /** `paramsHash` of the canonical JSON of the validated model document. */
+  readonly hash: string;
+}
+
+type Rec = Record<string, unknown>;
+const isRecord = (v: unknown): v is Rec => typeof v === 'object' && v !== null && !Array.isArray(v);
+const fail = (msg: string): never => {
+  throw new Error(`imitation model: ${msg}`);
+};
+const show = (v: unknown): string => (v === undefined ? 'missing' : JSON.stringify(v) ?? String(v));
+
+function checkNames(json: Rec, key: string, expected: readonly string[]): string[] {
+  const got = json[key];
+  if (!Array.isArray(got)) return fail(`${key} must be an array of names`);
+  const n = Math.max(got.length, expected.length);
+  for (let i = 0; i < n; i++) {
+    if (got[i] !== expected[i]) {
+      return fail(`${key}[${i}] is ${show(got[i])}, expected ${i < expected.length ? show(expected[i]) : 'no entry'}`);
+    }
+  }
+  return got.slice() as string[];
+}
+
+/** Throws unless `x` is a finite number that is exactly a float32 (`Math.fround(x) === x`, so no overflow and no rounding). */
+function checkFloat32(x: unknown, label: string): void {
+  if (typeof x !== 'number' || !Number.isFinite(x)) return fail(`${label} is not a finite number (${show(x)})`);
+  const f = Math.fround(x);
+  if (!Number.isFinite(f)) return fail(`${label} is ${x}, outside the float32 range`);
+  if (f !== x) return fail(`${label} is ${x}, it must be a float32-exact number (Math.fround of it is ${f})`);
+}
+
+function numberList(v: unknown, label: string, length: number): number[] {
+  if (!Array.isArray(v)) return fail(`${label} must be an array of ${length} numbers`);
+  if (v.length !== length) return fail(`${label} has length ${v.length}, expected ${length}`);
+  for (let i = 0; i < v.length; i++) {
+    checkFloat32(v[i], `${label}[${i}]`);
+  }
+  return v.slice() as number[];
+}
+
+function normalization(json: Rec, which: 'context' | 'candidate', dim: number): Normalization {
+  const norm = json['normalization'];
+  if (!isRecord(norm)) return fail('normalization must be an object');
+  const part = norm[which];
+  if (!isRecord(part)) return fail(`normalization.${which} must be an object`);
+  return {
+    mean: numberList(part['mean'], `normalization.${which}.mean`, dim),
+    std: numberList(part['std'], `normalization.${which}.std`, dim),
+  };
+}
+
+function posInt(v: unknown, label: string): number {
+  if (typeof v !== 'number' || !Number.isInteger(v) || v < 1) return fail(`${label} must be a positive integer (got ${show(v)})`);
+  return v;
+}
+
+function layerSpecs(arch: Rec, key: string): { in: number; out: number }[] {
+  const raw = arch[key];
+  if (!Array.isArray(raw) || raw.length < 1) return fail(`architecture.${key} must be an array of at least one layer`);
+  return raw.map((l: unknown, i: number) => {
+    if (!isRecord(l)) return fail(`architecture.${key}[${i}] must be an object {in, out}`);
+    return { in: posInt(l['in'], `architecture.${key}[${i}].in`), out: posInt(l['out'], `architecture.${key}[${i}].out`) };
+  });
+}
+
+function checkChain(key: string, layers: { in: number; out: number }[], firstIn: number, firstInWhat: string): void {
+  if (layers[0]!.in !== firstIn) fail(`architecture.${key}[0].in is ${layers[0]!.in}, expected ${firstInWhat} ${firstIn}`);
+  for (let i = 1; i < layers.length; i++) {
+    if (layers[i]!.in !== layers[i - 1]!.out) {
+      fail(`architecture.${key}[${i}].in is ${layers[i]!.in}, expected the previous out ${layers[i - 1]!.out}`);
+    }
+  }
+}
+
+/** Reads one tensor: exact shape, exact data length, finite numbers; returns it as float32. */
+function readTensor(weights: Rec, name: string, shape: number[], seen: Set<string>): { f32: Float32Array; raw: { shape: number[]; data: number[] } } {
+  const t = weights[name];
+  if (t === undefined) return fail(`tensor ${name} is missing`);
+  seen.add(name);
+  if (!isRecord(t)) return fail(`tensor ${name} must be an object {shape, data}`);
+  const sh = t['shape'];
+  if (!Array.isArray(sh) || sh.length !== shape.length || sh.some((d, i) => d !== shape[i])) {
+    return fail(`tensor ${name} has shape ${show(sh)}, expected ${JSON.stringify(shape)}`);
+  }
+  const length = shape.reduce((a, b) => a * b, 1);
+  const data = t['data'];
+  if (!Array.isArray(data)) return fail(`tensor ${name} data must be an array`);
+  if (data.length !== length) return fail(`tensor ${name} data has length ${data.length}, expected ${length}`);
+  const f32 = new Float32Array(length);
+  for (let i = 0; i < length; i++) {
+    const x: unknown = data[i];
+    checkFloat32(x, `tensor ${name} data[${i}]`);
+    f32[i] = x as number;
+  }
+  return { f32, raw: { shape: shape.slice(), data: data.slice() as number[] } };
+}
+
+function provenance(json: Rec): ImitationProvenance {
+  const p = json['provenance'];
+  if (!isRecord(p)) return fail('provenance must be an object');
+  for (const k of ['datasetHash', 'seedPrefix', 'configHash', 'trainerCommit', 'engineCommit']) {
+    if (typeof p[k] !== 'string') return fail(`provenance.${k} must be a string`);
+  }
+  for (const k of ['games', 'samples']) {
+    if (typeof p[k] !== 'number' || !Number.isFinite(p[k])) return fail(`provenance.${k} must be a finite number`);
+  }
+  if (!isRecord(p['libraries'])) return fail('provenance.libraries must be an object');
+  return {
+    datasetHash: p['datasetHash'] as string,
+    seedPrefix: p['seedPrefix'] as string,
+    games: p['games'] as number,
+    samples: p['samples'] as number,
+    configHash: p['configHash'] as string,
+    libraries: structuredClone(p['libraries']) as Record<string, unknown>,
+    trainerCommit: p['trainerCommit'] as string,
+    engineCommit: p['engineCommit'] as string,
+  };
+}
+
+function deepFreeze<T>(v: T): T {
+  if (v && typeof v === 'object' && !ArrayBuffer.isView(v) && !Object.isFrozen(v)) {
+    for (const k of Object.keys(v)) deepFreeze((v as Rec)[k]);
+    Object.freeze(v);
+  }
+  return v;
+}
+
+/**
+ * Validates a model document (IMP-002, IMP-005; the format is in the header comment) and returns it deep-frozen with its hash.
+ * Throws an Error naming the first difference; nothing is returned for an invalid document.
+ */
+export function loadImitationModel(json: unknown): ImitationModel {
+  if (!isRecord(json)) return fail('the model must be a JSON object');
+  if (json['schema'] !== 1) return fail(`unknown schema ${show(json['schema'])}, only 1 is supported`);
+  if (json['featureSchema'] !== FEATURE_SCHEMA) {
+    return fail(`featureSchema is ${show(json['featureSchema'])}, the code has ${FEATURE_SCHEMA}`);
+  }
+  const actionTypes = checkNames(json, 'actionTypes', ACTION_TYPES);
+  const contextNames = checkNames(json, 'contextFeatureNames', CONTEXT_FEATURE_NAMES);
+  const candidateNames = checkNames(json, 'candidateFeatureNames', CANDIDATE_FEATURE_NAMES);
+  const ctxDim = CONTEXT_FEATURE_NAMES.length;
+  const candDim = CANDIDATE_FEATURE_NAMES.length;
+
+  const normContext = normalization(json, 'context', ctxDim);
+  const normCandidate = normalization(json, 'candidate', candDim);
+
+  const arch = json['architecture'];
+  if (!isRecord(arch)) return fail('architecture must be an object');
+  if (arch['activation'] !== 'relu') return fail(`architecture.activation is ${show(arch['activation'])}, only "relu" is supported`);
+  const ctxLayers = layerSpecs(arch, 'contextEncoder');
+  const candLayers = layerSpecs(arch, 'candidateEncoder');
+  const headLayers = layerSpecs(arch, 'head');
+  const emb = arch['typeEmbedding'];
+  if (!isRecord(emb)) return fail('architecture.typeEmbedding must be an object {vocab, dim}');
+  const vocab = emb['vocab'];
+  if (vocab !== ACTION_TYPES.length) {
+    return fail(`architecture.typeEmbedding.vocab is ${show(vocab)}, expected ${ACTION_TYPES.length}`);
+  }
+  const dim = posInt(emb['dim'], 'architecture.typeEmbedding.dim');
+  checkChain('contextEncoder', ctxLayers, ctxDim, 'the context length');
+  checkChain('candidateEncoder', candLayers, candDim, 'the candidate numeric length');
+  const ctxOut = ctxLayers[ctxLayers.length - 1]!.out;
+  const candOut = candLayers[candLayers.length - 1]!.out;
+  checkChain('head', headLayers, ctxOut + dim + candOut, 'contextEncoder out + embedding dim + candidateEncoder out =');
+  const lastHead = headLayers[headLayers.length - 1]!;
+  if (lastHead.out !== 1) return fail(`architecture.head last layer out is ${lastHead.out}, expected 1`);
+
+  // IMP-005: the size is known from the architecture, so an oversized model is refused before any tensor is read.
+  let weightCount = ACTION_TYPES.length * dim;
+  for (const l of [...ctxLayers, ...candLayers, ...headLayers]) weightCount += l.out * l.in + l.out;
+  if (weightCount > MAX_IMITATION_WEIGHTS) {
+    return fail(`the architecture has ${weightCount} weights, more than the limit of ${MAX_IMITATION_WEIGHTS}`);
+  }
+
+  const weights = json['weights'];
+  if (!isRecord(weights)) return fail('weights must be an object');
+  const seen = new Set<string>();
+  const rawWeights: Record<string, { shape: number[]; data: number[] }> = {};
+  const dense = (prefix: string, specs: { in: number; out: number }[]): DenseLayer[] =>
+    specs.map((s, i) => {
+      const w = readTensor(weights, `${prefix}.${i}.weight`, [s.out, s.in], seen);
+      const b = readTensor(weights, `${prefix}.${i}.bias`, [s.out], seen);
+      rawWeights[`${prefix}.${i}.weight`] = w.raw;
+      rawWeights[`${prefix}.${i}.bias`] = b.raw;
+      return { in: s.in, out: s.out, weight: w.f32, bias: b.f32 };
+    });
+  const contextEncoder = dense('contextEncoder', ctxLayers);
+  const emT = readTensor(weights, 'typeEmbedding.weight', [ACTION_TYPES.length, dim], seen);
+  rawWeights['typeEmbedding.weight'] = emT.raw;
+  const candidateEncoder = dense('candidateEncoder', candLayers);
+  const head = dense('head', headLayers);
+  for (const name of Object.keys(weights)) {
+    if (!seen.has(name)) return fail(`unknown tensor ${name}`);
+  }
+
+  const prov = provenance(json);
+  const doc = {
+    schema: 1,
+    featureSchema: FEATURE_SCHEMA,
+    actionTypes,
+    contextFeatureNames: contextNames,
+    candidateFeatureNames: candidateNames,
+    normalization: { context: normContext, candidate: normCandidate },
+    architecture: {
+      activation: 'relu',
+      contextEncoder: ctxLayers,
+      typeEmbedding: { vocab: ACTION_TYPES.length, dim },
+      candidateEncoder: candLayers,
+      head: headLayers,
+    },
+    weights: rawWeights,
+    provenance: prov,
+  };
+  const hash = paramsHash(doc);
+
+  return deepFreeze({
+    schema: 1 as const,
+    featureSchema: FEATURE_SCHEMA,
+    actionTypes,
+    contextFeatureNames: contextNames,
+    candidateFeatureNames: candidateNames,
+    normalization: { context: normContext, candidate: normCandidate },
+    contextEncoder,
+    typeEmbedding: { vocab: ACTION_TYPES.length, dim, weight: emT.f32 },
+    candidateEncoder,
+    head,
+    provenance: prov,
+    weightCount,
+    hash,
+  });
+}
