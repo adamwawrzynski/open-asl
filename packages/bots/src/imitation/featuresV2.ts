@@ -1,0 +1,520 @@
+/**
+ * Feature schema 2 of the imitation student (R5b: IMF-001, design D1, D2, D5). Schema 2 is a strict superset of schema 1
+ * (`features.ts`, unchanged in values and order): the first 11 candidate and the first 47 context entries are the schema 1 ones, the
+ * new entries are appended in the order of `CANDIDATE_FEATURE_NAMES_V2` / `CONTEXT_FEATURE_NAMES_V2`. Pure: no random numbers, no
+ * clock, the view is never mutated, nothing observable is kept between calls (the memos live in `WeakMap`s keyed by the immutable view
+ * object, as in `features.ts`, and only save work).
+ *
+ * The planner of Heuristic 2 is READ, never copied or changed (D2): `goalHexesFor` and `buildGoalTree` for the goal hexes,
+ * `enemyStacks` / `buildThreatMap` for the threat, `expectedIftSeverity` / `iftColumn` for the fire severity, and the rules' own
+ * `hex.tem`, `move.cost` and `hex.inPlay` queries for terrain and movement, with `DEFAULT_PARAMS2`.
+ *
+ * Path cost (the performance choice of D2). `findPath` costs one Dijkstra search per (stack, start hex). A move decision has up to
+ * seven candidates (the six neighbours and the start hex) that each need the cost from one hex to the nearest goal hex, so a search per
+ * candidate would multiply the cost. Instead ONE lazily advanced Dijkstra runs BACKWARDS from the goal hexes per (view, side, unit set):
+ * `CostField`. It uses exactly the edge rules of `findPath` (the entered hex must be on the map, in play, not hold a visible enemy unless
+ * it is a goal; the edge costs the largest `move.cost` of the units capped at one turn's MF plus `wPathExposure` times the threat of
+ * the entered hex; MF is tracked along the chosen path for `turnsNeeded`), so its value for a hex equals the `cost` of
+ * `findPath` from that hex up to floating point association (the sum is accumulated from the goal instead of from the start: differences
+ * of the order 1e-15) and its turns equal `turnsNeeded` unless two paths of EXACTLY equal cost differ in MF (a tie that the threat
+ * weights make vanishingly rare). The test `IMF-001` compares it with `findPath` on every step of 60 positions. The field only
+ * advances until the hex asked for is settled, so a query near the goals or near the start stays cheap, and the answer for a hex never
+ * depends on which hexes were asked before.
+ *
+ * Group B and the group C context entries are U2 of R5b: their NAMES are final (so that no later unit reorders the lists) and their
+ * values are 0 here (`TODO(U2)`).
+ */
+import { cubeToPixel } from '@asl/engine';
+import type { Action, Engine, GameState, HexId, PieceId, QueryEnv, SideId } from '@asl/engine';
+import { iftColumn, moveState, statics } from '@asl/rules';
+import { expectedIftSeverity } from '../heuristic/fireScore';
+import { DEFAULT_PARAMS2 } from '../heuristic2/params';
+import { hexDistance, goalHexesFor } from '../heuristic2/plan';
+import { mfPerTurn } from '../heuristic2/path';
+import { buildThreatMap, enemyStacks } from '../heuristic2/threat';
+import type { EnemyStack, ThreatMap } from '../heuristic2/threat';
+import { buildGoalTree } from '../heuristic2/vc';
+import type { Goal } from '../heuristic2/vc';
+import {
+  CANDIDATE_FEATURE_NAMES,
+  CONTEXT_FEATURE_NAMES,
+  candidateFeatures,
+  contextFeatures,
+  enemyCounts,
+  firepowerOf,
+  hexesOf,
+  memoOf,
+  namedPieces,
+  positionOf,
+} from './features';
+import type { CandidateFeatures } from './features';
+
+/** The version of the schema 2 lists; bumped whenever any of them changes. `FEATURE_SCHEMA` (schema 1) stays 1. */
+export const FEATURE_SCHEMA_V2 = 2;
+
+/** The cap of a path cost (and of `pathTurnsEnd`): an unreachable goal costs this much. */
+export const PATH_COST_CAP = 99;
+
+/** Group A: the path, threat, terrain and position of the end / target hex (see the specification IMF-001). */
+const GROUP_A: readonly string[] = [
+  'hasPath', 'pathCostEnd', 'pathCostDelta', 'pathTurnsEnd', 'goalReachable', 'stepCos',
+  'targetThreat', 'targetFirers', 'targetTem', 'temDelta', 'fireSeverity', 'friendsOnTarget', 'enemiesAdjacent',
+  'targetX', 'targetY', 'startX', 'startY',
+];
+/** Group B: the state of the acting pieces (U2). */
+const GROUP_B: readonly string[] = ['pinnedShare', 'brokenShare', 'leaderPresent', 'stackSize', 'mfLeft'];
+/** Group C: the context additions (U2). */
+const GROUP_C: readonly string[] = ['nOwnMovable', 'nEnemyVisible', 'frontDist', 'turnsLeft', 'victoryFrac'];
+
+/** The candidate numbers of schema 2: the 11 of schema 1, then groups A and B, in vector order. */
+export const CANDIDATE_FEATURE_NAMES_V2: readonly string[] = Object.freeze([...CANDIDATE_FEATURE_NAMES, ...GROUP_A, ...GROUP_B]);
+
+/** The context numbers of schema 2: the 47 of schema 1, then group C, in vector order. */
+export const CONTEXT_FEATURE_NAMES_V2: readonly string[] = Object.freeze([...CONTEXT_FEATURE_NAMES, ...GROUP_C]);
+
+const RANGE_AT = CANDIDATE_FEATURE_NAMES.indexOf('range');
+const FIREPOWER_AT = CANDIDATE_FEATURE_NAMES.indexOf('firepower');
+
+/** Normal range assumed for a firer without a printed one (a gun, a vehicle): as `threat.ts` does for a vehicle. */
+const DEFAULT_RANGE = 6;
+
+/** The fire actions: `fire`, `defFire`, `reactionFire` and their `.ordnance` / `.pf` variants. */
+const FIRE_TYPE = /^(defFire|fire|reactionFire)(\.|$)/;
+
+// ---------------------------------------------------------------------------------------------------- goal hexes
+
+/**
+ * The goal hexes of `side` in the view of `env`: the sorted union of `goalHexesFor` (Heuristic 2 planner, `DEFAULT_PARAMS2`) over every
+ * leaf of the goal tree of `side` that is neither achieved nor a veto. This is the planner's set before it picks a branch
+ * (`selectActive` needs a per-stack path cost and a memory of the last choice, which a pure function of the view has not): the
+ * nearest goal hex of any branch. Empty for a side without victory conditions (the defender). Exported for the tests.
+ */
+export function goalHexesOfSide(env: QueryEnv, side: SideId): HexId[] {
+  const leaves: Goal[] = [];
+  const walk = (g: Goal): void => {
+    if (g.children.length > 0) g.children.forEach(walk);
+    else if (g.verb !== 'veto' && g.verb !== 'all' && g.verb !== 'any' && !g.achieved) leaves.push(g);
+  };
+  buildGoalTree(env, side).roots.forEach(walk);
+  return [...new Set(leaves.flatMap((l) => goalHexesFor(env, side, l, DEFAULT_PARAMS2)))].sort();
+}
+
+// ---------------------------------------------------------------------------------------------------- cost field
+
+interface Entry {
+  hex: HexId;
+  cost: number;
+}
+
+const before = (x: Entry, y: Entry): boolean => x.cost < y.cost || (x.cost === y.cost && x.hex < y.hex);
+
+/** Binary min-heap on (cost, hex id), as the one of `findPath`: equal costs pop in hex id order. */
+class MinHeap {
+  private readonly a: Entry[] = [];
+
+  push(e: Entry): void {
+    const a = this.a;
+    a.push(e);
+    let i = a.length - 1;
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (!before(a[i]!, a[p]!)) break;
+      [a[i], a[p]] = [a[p]!, a[i]!];
+      i = p;
+    }
+  }
+
+  pop(): Entry | undefined {
+    const a = this.a;
+    const top = a[0];
+    const last = a.pop();
+    if (top === undefined || last === undefined) return top;
+    if (a.length > 0) {
+      a[0] = last;
+      let i = 0;
+      for (;;) {
+        const l = 2 * i + 1;
+        const r = l + 1;
+        let m = i;
+        if (l < a.length && before(a[l]!, a[m]!)) m = l;
+        if (r < a.length && before(a[r]!, a[m]!)) m = r;
+        if (m === i) break;
+        [a[i], a[m]] = [a[m]!, a[i]!];
+        i = m;
+      }
+    }
+    return top;
+  }
+}
+
+/** What a path from a hex to the nearest goal hex costs. */
+interface PathCost {
+  reachable: boolean;
+  cost: number;
+  turns: number;
+}
+
+const NO_PATH: PathCost = { reachable: false, cost: PATH_COST_CAP, turns: PATH_COST_CAP };
+
+/** The cost of the cheapest path of a unit set from any map hex to the nearest of the goal hexes (see the file comment). */
+class CostField {
+  private readonly map: ReturnType<typeof statics>['map'];
+  private readonly perTurn: number;
+  private readonly best = new Map<HexId, number>();
+  private readonly mfAt = new Map<HexId, number>();
+  private readonly done = new Set<HexId>();
+  private readonly heap = new MinHeap();
+
+  constructor(
+    private readonly env: QueryEnv,
+    private readonly units: readonly PieceId[],
+    private readonly goals: ReadonlySet<HexId>,
+    private readonly threat: ThreatMap,
+    private readonly blocked: ReadonlySet<HexId>,
+    private readonly wExposure: number,
+  ) {
+    this.map = statics(env).map;
+    this.perTurn = mfPerTurn(env, [...units]);
+    for (const g of goals) {
+      if (!this.map.hex(g)) continue;
+      this.best.set(g, 0);
+      this.mfAt.set(g, 0);
+      this.heap.push({ hex: g, cost: 0 });
+    }
+  }
+
+  /** MF of entering `to` from `from`: the largest `move.cost` of the units capped at one turn's MF; Infinity when a unit cannot (as `findPath`). */
+  private edgeMf(from: HexId, to: HexId): number {
+    let worst = 0;
+    for (const u of this.units) {
+      const c = this.env.query('move.cost', { unit: u, from, to, viaRoad: false }, Infinity);
+      if (!Number.isFinite(c)) return Infinity;
+      worst = Math.max(worst, c);
+    }
+    return Math.min(worst, this.perTurn);
+  }
+
+  /** Whether a path may enter `hex` (the entry conditions of `findPath`). */
+  private enterable(hex: HexId): boolean {
+    return !!this.map.hex(hex) && (!this.blocked.has(hex) || this.goals.has(hex)) && this.env.query('hex.inPlay', { hex }, true);
+  }
+
+  /** Settles the next hex of the backwards search; false when nothing is left. */
+  private advance(): boolean {
+    const e = this.heap.pop();
+    if (e === undefined) return false;
+    if (this.done.has(e.hex)) return true;
+    this.done.add(e.hex);
+    // A stack that cannot move at all gets nowhere (only a goal hex itself costs 0).
+    if (this.perTurn <= 0 || !this.enterable(e.hex)) return true;
+    const exposure = this.wExposure * this.threat.at(e.hex);
+    for (const h of this.map.neighbors(e.hex)) {
+      if (this.done.has(h) || !this.map.hex(h)) continue;
+      const mf = this.edgeMf(h, e.hex);
+      if (!Number.isFinite(mf)) continue;
+      const cost = e.cost + mf + exposure;
+      const old = this.best.get(h);
+      // Equal costs keep the first label found, as in `findPath`.
+      if (old === undefined || cost < old) {
+        this.best.set(h, cost);
+        this.mfAt.set(h, this.mfAt.get(e.hex)! + mf);
+        this.heap.push({ hex: h, cost });
+      }
+    }
+    return true;
+  }
+
+  /** The path cost from `hex` (a map hex); `NO_PATH` (cost and turns at the cap) when no goal can be reached. */
+  at(hex: HexId): PathCost {
+    if (this.units.length === 0 || !this.map.hex(hex)) return NO_PATH;
+    while (!this.done.has(hex)) if (!this.advance()) return NO_PATH;
+    const cost = this.best.get(hex)!;
+    const mf = this.mfAt.get(hex)!;
+    return { reachable: true, cost, turns: mf <= 0 ? 0 : Math.ceil(mf / this.perTurn) };
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------- per-view memo
+
+interface SideMemo {
+  enemies: EnemyStack[];
+  threat: ThreatMap;
+  blocked: Set<HexId>;
+  goals?: { list: HexId[]; set: Set<HexId> };
+  fields: Map<string, CostField>;
+  friends?: Map<HexId, number>;
+}
+
+interface Extent {
+  minX: number;
+  minY: number;
+  spanX: number;
+  spanY: number;
+}
+
+interface ViewMemo2 {
+  sides: Map<SideId, SideMemo>;
+  tem: Map<HexId, number>;
+  extent?: Extent;
+}
+
+/** View -> engine -> memo of schema 2 (next to the schema 1 memo; same key rule, same purpose). */
+const MEMO2 = new WeakMap<GameState, WeakMap<Engine, ViewMemo2>>();
+
+function memo2Of(view: GameState, engine: Engine): ViewMemo2 {
+  let byEngine = MEMO2.get(view);
+  if (!byEngine) {
+    byEngine = new WeakMap();
+    MEMO2.set(view, byEngine);
+  }
+  let m = byEngine.get(engine);
+  if (!m) {
+    m = { sides: new Map(), tem: new Map() };
+    byEngine.set(engine, m);
+  }
+  return m;
+}
+
+function sideMemoOf(m2: ViewMemo2, env: QueryEnv, side: SideId): SideMemo {
+  let s = m2.sides.get(side);
+  if (!s) {
+    const enemies = enemyStacks(env, side, DEFAULT_PARAMS2);
+    s = { enemies, threat: buildThreatMap(env, side, DEFAULT_PARAMS2, enemies), blocked: new Set(enemies.map((e) => e.hex)), fields: new Map() };
+    m2.sides.set(side, s);
+  }
+  return s;
+}
+
+function goalsOf(s: SideMemo, env: QueryEnv, side: SideId): { list: HexId[]; set: Set<HexId> } {
+  if (!s.goals) {
+    const list = goalHexesOfSide(env, side);
+    s.goals = { list, set: new Set(list) };
+  }
+  return s.goals;
+}
+
+/** The cost field of the unit set `units` for `side` in this view. */
+function fieldOf(s: SideMemo, env: QueryEnv, side: SideId, units: readonly PieceId[]): CostField {
+  const key = units.join(',');
+  let f = s.fields.get(key);
+  if (!f) {
+    f = new CostField(env, units, goalsOf(s, env, side).set, s.threat, s.blocked, DEFAULT_PARAMS2.wPathExposure);
+    s.fields.set(key, f);
+  }
+  return f;
+}
+
+/** Own pieces of `side` on each hex of the view (weapons lying on the ground excluded), the counterpart of `enemyCounts`. */
+function friendCounts(s: SideMemo, env: QueryEnv, view: GameState, side: SideId): Map<HexId, number> {
+  if (!s.friends) {
+    const { counters } = statics(env);
+    const out = new Map<HexId, number>();
+    for (const p of Object.values(view.pieces)) {
+      if (p.side !== side || p.loc.kind !== 'hex' || counters[p.defId]?.kind === 'sw') continue;
+      out.set(p.loc.hex, (out.get(p.loc.hex) ?? 0) + 1);
+    }
+    s.friends = out;
+  }
+  return s.friends;
+}
+
+/** The terrain effects modifier of a hex, as the rules' `hex.tem` query gives it (the one the threat map uses). */
+function temOf(m2: ViewMemo2, env: QueryEnv, hex: HexId): number {
+  let t = m2.tem.get(hex);
+  if (t === undefined) {
+    const q = env.query('hex.tem', { hex }, 0);
+    t = Number.isFinite(q) ? q : 0;
+    m2.tem.set(hex, t);
+  }
+  return t;
+}
+
+/** Map coordinates of a hex: the Cartesian centre of the cube (unit hex size). */
+const xyOf = (env: QueryEnv, hex: HexId): { x: number; y: number } => cubeToPixel(statics(env).map.hex(hex)!.cube, 1);
+
+/** The bounding box of the map hexes in Cartesian coordinates; the coordinates of a hex are `(x - min) / span`, in [0, 1]. */
+function extentOf(m2: ViewMemo2, env: QueryEnv): Extent {
+  if (!m2.extent) {
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const h of statics(env).map.hexes()) {
+      const { x, y } = cubeToPixel(h.cube, 1);
+      minX = Math.min(minX, x);
+      maxX = Math.max(maxX, x);
+      minY = Math.min(minY, y);
+      maxY = Math.max(maxY, y);
+    }
+    m2.extent = Number.isFinite(minX) ? { minX, minY, spanX: maxX - minX, spanY: maxY - minY } : { minX: 0, minY: 0, spanX: 0, spanY: 0 };
+  }
+  return m2.extent;
+}
+
+const unit01 = (v: number, min: number, span: number): number => (span > 0 ? Math.min(1, Math.max(0, (v - min) / span)) : 0);
+
+// ---------------------------------------------------------------------------------------------------- features
+
+/**
+ * The pieces that move or fire as a stack for the path query: the acting pieces that are not weapons (a weapon held by a unit counts as
+ * its holder), else the acting pieces themselves; the pieces the view lacks are dropped. Sorted, without repeats.
+ */
+function pathUnits(env: QueryEnv, view: GameState, acting: readonly string[]): PieceId[] {
+  const { counters } = statics(env);
+  const people = new Set<PieceId>();
+  const all = new Set<PieceId>();
+  for (const id of acting) {
+    const piece = view.pieces[id];
+    if (!piece) continue;
+    all.add(id);
+    const kind = counters[piece.defId]?.kind;
+    if (kind === 'sw' || kind === 'gun') {
+      if (piece.loc.kind === 'held' && view.pieces[piece.loc.by]) people.add(piece.loc.by);
+    } else people.add(id);
+  }
+  return [...(people.size > 0 ? people : all)].sort();
+}
+
+/**
+ * The features of the legal action `action` of `side` in `view`: the type index and the numbers of `CANDIDATE_FEATURE_NAMES_V2`, the
+ * first 11 being exactly those of `candidateFeatures`. See the specification IMF-001 for the definition of every new entry and the
+ * file comment for the planner use. Rulings where the specification leaves a choice:
+ *  - the acting pieces are those of schema 1 (the named pieces, or the moving stack for a move action that names none); the START hex is the
+ *    map hex of the first of them that is on the map (a held weapon: its holder's hex), the END hex is the end hex `to` of a step, else the
+ *    target hex of schema 1; an action with a `placements` map has no single target hex (groups A target and path entries 0);
+ *  - the goal hexes are `goalHexesOfSide`; the path units are `pathUnits`; the threat map and the TEM are those of `side` with `DEFAULT_PARAMS2`;
+ *  - `pathTurnsEnd` is capped like the cost (`PATH_COST_CAP`); `pathCostDelta` is the difference of the capped costs;
+ *  - `fireSeverity`: for a fire action, the firepower of schema 1 (`firepower` entry) at the distance of schema 1 (`range` entry) with
+ *    the threat map's range rule (full firepower within the longest normal range of the named pieces, half within twice that, none beyond;
+ *    DEFAULT_RANGE 6 for a firer without a printed range) against the TEM of the target hex;
+ *  - the coordinates are `(x - min) / (max - min)` of the Cartesian centre of the hex over the bounding box of the map hexes.
+ */
+export function candidateFeaturesV2(view: GameState, action: Action, side: SideId, engine: Engine): CandidateFeatures {
+  const base = candidateFeatures(view, action, side, engine);
+  const m = memoOf(view, engine);
+  const m2 = memo2Of(view, engine);
+  const env = m.env;
+  const { map, counters } = statics(env);
+  const onMap = (h: HexId | undefined): h is HexId => h !== undefined && !!map.hex(h);
+
+  const { ids, placed } = namedPieces(action);
+  const { end, target } = hexesOf(action);
+  let acting: readonly string[] = ids;
+  if (acting.length === 0 && /^v?move\./.test(action.type)) acting = [...(moveState(env)?.units ?? [])];
+
+  // The start hex: where the first acting piece on the map stands.
+  let start: HexId | undefined;
+  for (const id of acting) {
+    const piece = view.pieces[id];
+    const at = piece ? positionOf(view, piece) : undefined;
+    if (onMap(at)) {
+      start = at;
+      break;
+    }
+  }
+  // The end hex of a step, else the target hex (one hex; a setup has none).
+  const hex = placed.length === 0 && onMap(target) ? target : undefined;
+  const isStep = end !== undefined;
+
+  const side2 = sideMemoOf(m2, env, side);
+
+  // Group A, path.
+  let hasPath = 0;
+  let pathCostEnd = 0;
+  let pathCostDelta = 0;
+  let pathTurnsEnd = 0;
+  let goalReachable = 0;
+  let stepCos = 0;
+  if (hex !== undefined && start !== undefined) {
+    const goals = goalsOf(side2, env, side);
+    if (goals.list.length > 0) {
+      const field = fieldOf(side2, env, side, pathUnits(env, view, acting));
+      const e = field.at(hex);
+      const s = field.at(start);
+      hasPath = 1;
+      pathCostEnd = Math.min(PATH_COST_CAP, e.cost);
+      pathCostDelta = Math.min(PATH_COST_CAP, s.cost) - pathCostEnd;
+      pathTurnsEnd = Math.min(PATH_COST_CAP, e.turns);
+      goalReachable = e.reachable ? 1 : 0;
+      if (isStep && hex !== start) {
+        let goal = goals.list[0]!;
+        let gd = hexDistance(env, start, goal);
+        for (const g of goals.list) {
+          const d = hexDistance(env, start, g);
+          if (d < gd) {
+            goal = g;
+            gd = d;
+          }
+        }
+        const [a, b, c] = [xyOf(env, start), xyOf(env, hex), xyOf(env, goal)];
+        const [ux, uy, vx, vy] = [b.x - a.x, b.y - a.y, c.x - a.x, c.y - a.y];
+        const norm = Math.hypot(ux, uy) * Math.hypot(vx, vy);
+        if (norm > 0) stepCos = Math.min(1, Math.max(-1, (ux * vx + uy * vy) / norm));
+      }
+    }
+  }
+
+  // Group A, target hex.
+  let targetThreat = 0;
+  let targetFirers = 0;
+  let targetTem = 0;
+  let temDelta = 0;
+  let fireSeverity = 0;
+  let friendsOnTarget = 0;
+  let enemiesAdjacent = 0;
+  let targetX = 0;
+  let targetY = 0;
+  if (hex !== undefined) {
+    targetThreat = side2.threat.at(hex);
+    targetFirers = side2.threat.sources(hex).length;
+    targetTem = temOf(m2, env, hex);
+    if (start !== undefined) temDelta = targetTem - temOf(m2, env, start);
+    friendsOnTarget = friendCounts(side2, env, view, side).get(hex) ?? 0;
+    const foes = enemyCounts(m, view, side);
+    enemiesAdjacent = map
+      .neighbors(hex)
+      .filter((n) => !!map.hex(n))
+      .reduce((sum, n) => sum + (foes.get(n) ?? 0), 0);
+    const ext = extentOf(m2, env);
+    const { x, y } = xyOf(env, hex);
+    targetX = unit01(x, ext.minX, ext.spanX);
+    targetY = unit01(y, ext.minY, ext.spanY);
+    if (FIRE_TYPE.test(action.type)) {
+      let normal = 0;
+      for (const id of acting) {
+        const d = view.pieces[id] ? counters[view.pieces[id]!.defId] : undefined;
+        if (d && (d.kind === 'squad' || d.kind === 'hs' || d.kind === 'crew' || d.kind === 'sw')) normal = Math.max(normal, d.range);
+      }
+      if (normal <= 0) normal = DEFAULT_RANGE;
+      const fp0 = base.numeric[FIREPOWER_AT]!;
+      const dist = base.numeric[RANGE_AT]!;
+      const fp = dist <= normal ? fp0 : dist <= 2 * normal ? fp0 / 2 : 0;
+      fireSeverity = expectedIftSeverity(env, fp > 0 ? iftColumn(env, fp) : null, targetTem);
+    }
+  }
+  let startX = 0;
+  let startY = 0;
+  if (start !== undefined) {
+    const ext = extentOf(m2, env);
+    const { x, y } = xyOf(env, start);
+    startX = unit01(x, ext.minX, ext.spanX);
+    startY = unit01(y, ext.minY, ext.spanY);
+  }
+
+  const groupA = [
+    hasPath, pathCostEnd, pathCostDelta, pathTurnsEnd, goalReachable, stepCos,
+    targetThreat, targetFirers, targetTem, temDelta, fireSeverity, friendsOnTarget, enemiesAdjacent,
+    targetX, targetY, startX, startY,
+  ];
+  // TODO(U2): group B (pinnedShare, brokenShare, leaderPresent, stackSize, mfLeft); 0 until U2 replaces them.
+  const groupB = GROUP_B.map(() => 0);
+  return { typeIndex: base.typeIndex, numeric: [...base.numeric, ...groupA, ...groupB] };
+}
+
+/**
+ * The context of the decision of `side` in `view` for schema 2: the 47 entries of `contextFeatures`, then group C.
+ * TODO(U2): the group C entries (nOwnMovable, nEnemyVisible, frontDist, turnsLeft, victoryFrac) are 0 until U2 replaces them.
+ */
+export function contextFeaturesV2(view: GameState, side: SideId, engine: Engine): number[] {
+  return [...contextFeatures(view, side, engine), ...GROUP_C.map(() => 0)];
+}

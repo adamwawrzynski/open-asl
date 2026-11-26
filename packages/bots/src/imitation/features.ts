@@ -102,7 +102,7 @@ export interface CandidateFeatures {
 
 // ---------------------------------------------------------------------------------------------------- per-view memo
 
-interface ViewMemo {
+export interface ViewMemo {
   env: QueryEnv;
   objectives: Map<SideId, HexId[]>;
   enemies: Map<SideId, Map<HexId, number>>;
@@ -111,7 +111,7 @@ interface ViewMemo {
 /** View -> engine -> memo. Views are immutable by convention; the memo only saves work. */
 const MEMO = new WeakMap<GameState, WeakMap<Engine, ViewMemo>>();
 
-function memoOf(view: GameState, engine: Engine): ViewMemo {
+export function memoOf(view: GameState, engine: Engine): ViewMemo {
   let byEngine = MEMO.get(view);
   if (!byEngine) {
     byEngine = new WeakMap();
@@ -155,7 +155,7 @@ function objectiveHexes(m: ViewMemo, side: SideId): HexId[] {
 }
 
 /** Pieces of the sides other than `side` standing on each hex of the view (weapons lying on the ground excluded). */
-function enemyCounts(m: ViewMemo, view: GameState, side: SideId): Map<HexId, number> {
+export function enemyCounts(m: ViewMemo, view: GameState, side: SideId): Map<HexId, number> {
   const hit = m.enemies.get(side);
   if (hit) return hit;
   const { counters } = statics(m.env);
@@ -177,7 +177,7 @@ const SKIP_KEYS: ReadonlySet<string> = new Set(['type', 'side', 'decisionId']);
  * is `side.group.n.counter.k[.sw]`; hexes, locations and flags never contain one) and the keys of `placements`; plus the hexes
  * of `placements`.
  */
-function namedPieces(action: Action): { ids: string[]; placed: string[] } {
+export function namedPieces(action: Action): { ids: string[]; placed: string[] } {
   const ids = new Set<string>();
   const placed: string[] = [];
   const walk = (v: unknown, key: string | null): void => {
@@ -203,7 +203,7 @@ const hexString = (v: unknown): string | undefined => (typeof v === 'string' && 
 const recordOf = (v: unknown): Record<string, unknown> | undefined => (v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined);
 
 /** The end hex of a step (`to`) and the target hex (the end hex, else `hex`, `decl.target`, `shot.target`, `target`, the first smoke throw). */
-function hexesOf(action: Action): { end: string | undefined; target: string | undefined } {
+export function hexesOf(action: Action): { end: string | undefined; target: string | undefined } {
   const end = hexString(action['to']);
   const throws = Array.isArray(action['throws']) ? recordOf((action['throws'] as unknown[])[0]) : undefined;
   const target =
@@ -212,7 +212,7 @@ function hexesOf(action: Action): { end: string | undefined; target: string | un
 }
 
 /** The hex a piece stands in (a held piece: its holder's, up to four holders deep), or undefined when it is off the map. */
-function positionOf(view: GameState, piece: Piece): HexId | undefined {
+export function positionOf(view: GameState, piece: Piece): HexId | undefined {
   let p: Piece | undefined = piece;
   for (let i = 0; i < 5 && p; i++) {
     const loc: Piece['loc'] = p.loc;
@@ -225,7 +225,7 @@ function positionOf(view: GameState, piece: Piece): HexId | undefined {
 }
 
 /** The firepower of a counter definition (see the file comment). */
-function firepowerOf(def: CounterDef): number {
+export function firepowerOf(def: CounterDef): number {
   switch (def.kind) {
     case 'squad':
     case 'hs':
