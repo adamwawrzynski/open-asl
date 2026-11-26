@@ -50,7 +50,7 @@ export interface EvaluationTerms {
 const NO_QUANTITIES: SideQuantities = { p: 0, l: 0, a: 0 };
 
 /** Squad equivalents (squad 1, half-squad and crew 1/2) a side starts the scenario with, reinforcements included. */
-function initialSquadEquivalents(env: QueryEnv, side: SideId): number {
+export function initialSquadEquivalents(env: QueryEnv, side: SideId): number {
   const { scenario, counters } = statics(env);
   let se = 0;
   for (const f of scenario.forces) {
@@ -142,7 +142,7 @@ export function evaluationTerms(view: GameState, side: SideId, engine: Engine): 
 }
 
 /** Value of a finished game for `side` (+1 won, -1 lost, 0 a draw) from the engine outcome, null while it is running. */
-function terminalValue(view: GameState, side: SideId): number | null {
+export function terminalValue(view: GameState, side: SideId): number | null {
   if (!view.result) return null;
   const w = view.result.winner;
   return w === null || w === undefined ? 0 : w === side ? 1 : -1;

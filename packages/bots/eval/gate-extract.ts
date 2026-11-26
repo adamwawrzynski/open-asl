@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { newGame, scenarioById } from '@asl/content';
 import { MIRROR, hashValue } from '@asl/engine';
-import type { Action, GameState, SideId } from '@asl/engine';
+import type { Action, Engine, GameState, SideId } from '@asl/engine';
 import { redactState } from '@asl/rules';
 import { evaluate } from '../src/search/eval';
 import { isSearchScenario } from '../src/search/scenarios';
@@ -162,26 +162,61 @@ export interface Extraction {
   skipped: string | null;
 }
 
+/** What `replayVerified` hands to its observer at every state of the replay (the initial one included). */
+export interface ReplayContext {
+  engine: Engine;
+  state: GameState;
+  /** The scenario attacker (`attackerOf`). */
+  attacker: SideId;
+}
+
 /**
- * Replays one record and returns its rows. The replay is verified against the record (every action accepted, the
- * checkpoint hashes, the result); a record that fails any of that yields no rows and a reason.
+ * Replays a decided record with the engine, calling `observe` at every state (the initial one, then after each action),
+ * and verifies the replay against the record (every action accepted, the checkpoint hashes, the result). Returns why the
+ * record cannot be used (nothing it observed may then be kept), else null. Shared by the gate and the value extractor.
  */
-export function extractRows(rec: GateRecord): Extraction {
-  const skip = (skipped: string): Extraction => ({ rows: [], finished: 0, skipped });
+export function replayVerified(rec: GateRecord, observe: (ctx: ReplayContext) => void): string | null {
   const winner = rec.result?.winner;
-  if (!rec.result || winner === null || winner === undefined) return skip('undecided');
+  if (!rec.result || winner === null || winner === undefined) return 'undecided';
   const base = scenarioById(rec.scenarioId);
-  if (!base) return skip('unknown scenario');
-  if (rec.balance && rec.balance.length > 0) return skip('balanced scenario');
+  if (!base) return 'unknown scenario';
+  if (rec.balance && rec.balance.length > 0) return 'balanced scenario';
 
   const attacker = attackerOf(base);
   // The arena plays the mirrored game on the seed plus the MIRROR suffix (`gameSeed` in the RL repo's record.ts).
   const { engine, state: initial } = newGame(base, rec.mirror ? rec.seed + MIRROR : rec.seed, { los: rec.los });
   const pending = new Map(rec.checkpoints.map((c) => [c.seq, c.hash]));
+
+  let state = initial;
+  observe({ engine, state, attacker });
+  for (const a of rec.actions) {
+    try {
+      state = engine.submit(state, a).state;
+    } catch {
+      return 'action rejected';
+    }
+    const expected = pending.get(state.seq);
+    if (expected !== undefined) {
+      if (hashValue(state) !== expected) return 'checkpoint mismatch';
+      pending.delete(state.seq);
+    }
+    observe({ engine, state, attacker });
+  }
+  if (pending.size > 0) return 'checkpoint mismatch';
+  if (state.result?.winner !== winner || state.result.reason !== rec.result.reason) return 'result differs from the record';
+  return null;
+}
+
+/**
+ * Replays one record and returns its rows. The replay is verified against the record (every action accepted, the
+ * checkpoint hashes, the result); a record that fails any of that yields no rows and a reason.
+ */
+export function extractRows(rec: GateRecord): Extraction {
+  const winner = rec.result?.winner;
   const rows: GateRow[] = [];
   const tracker = new PlayerTurnTracker();
   let finished = 0;
-  const observe = (state: GameState): void => {
+  const skipped = replayVerified(rec, ({ engine, state, attacker }) => {
     tracker.update(state);
     const k = tracker.endedTurn;
     const outcome = boundaryOutcome(k, !!state.result);
@@ -195,51 +230,41 @@ export function extractRows(rec: GateRecord): Extraction {
       turn: k as GateTurn,
       value: evaluate(redactState(engine, state, attacker), attacker, engine),
     });
-  };
-
-  let state = initial;
-  observe(state);
-  for (const a of rec.actions) {
-    try {
-      state = engine.submit(state, a).state;
-    } catch {
-      return skip('action rejected');
-    }
-    const expected = pending.get(state.seq);
-    if (expected !== undefined) {
-      if (hashValue(state) !== expected) return skip('checkpoint mismatch');
-      pending.delete(state.seq);
-    }
-    observe(state);
-  }
-  if (pending.size > 0) return skip('checkpoint mismatch');
-  if (state.result?.winner !== winner || state.result.reason !== rec.result.reason) return skip('result differs from the record');
+  });
+  if (skipped !== null) return { rows: [], finished: 0, skipped };
   return { rows, finished, skipped: null };
+}
+
+/** The `games-*.jsonl.gz` file names of `dir`, sorted (the order `readRecords` reads them in). */
+export function recordFiles(dir: string): string[] {
+  return readdirSync(dir)
+    .filter((f) => /^games-.*\.jsonl\.gz$/.test(f))
+    .sort();
+}
+
+/** Reads one gzip JSONL record file (one gzip member per record is fine), heavy fields dropped. */
+export function* readRecordFile(path: string): Generator<GateRecord> {
+  const text = gunzipSync(readFileSync(path)).toString('utf8');
+  for (const line of text.split('\n')) {
+    if (line === '') continue;
+    const r = JSON.parse(line) as GateRecord & Record<string, unknown>;
+    yield {
+      key: r.key,
+      scenarioId: r.scenarioId,
+      seed: r.seed,
+      mirror: r.mirror,
+      los: r.los,
+      balance: r.balance,
+      bots: Object.fromEntries(Object.entries(r.bots).map(([s, b]) => [s, { id: b.id }])),
+      actions: r.actions,
+      checkpoints: r.checkpoints,
+      result: r.result,
+      capped: r.capped,
+    };
+  }
 }
 
 /** Reads the `games-*.jsonl.gz` files of `dir` (gzip JSONL, one gzip member per record is fine), heavy fields dropped. */
 export function* readRecords(dir: string): Generator<GateRecord> {
-  const files = readdirSync(dir)
-    .filter((f) => /^games-.*\.jsonl\.gz$/.test(f))
-    .sort();
-  for (const f of files) {
-    const text = gunzipSync(readFileSync(join(dir, f))).toString('utf8');
-    for (const line of text.split('\n')) {
-      if (line === '') continue;
-      const r = JSON.parse(line) as GateRecord & Record<string, unknown>;
-      yield {
-        key: r.key,
-        scenarioId: r.scenarioId,
-        seed: r.seed,
-        mirror: r.mirror,
-        los: r.los,
-        balance: r.balance,
-        bots: Object.fromEntries(Object.entries(r.bots).map(([s, b]) => [s, { id: b.id }])),
-        actions: r.actions,
-        checkpoints: r.checkpoints,
-        result: r.result,
-        capped: r.capped,
-      };
-    }
-  }
+  for (const f of recordFiles(dir)) yield* readRecordFile(join(dir, f));
 }
