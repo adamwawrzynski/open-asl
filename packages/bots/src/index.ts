@@ -13,3 +13,10 @@ export * from './registry';
 export * from './decide';
 export * from './remote';
 export * from './manifest';
+// Search bots (R3): the factories and their defaults. Neither is in the registry (`BOTS`); the arena builds them from specs.
+export { makeMcts2Bot, DEFAULT_MCTS2_CONFIG } from './search/mcts';
+export type { Mcts2Bot, Mcts2Config, Mcts2Preset, Mcts2Runtime } from './search/mcts';
+export { makeGreedy2Bot, DEFAULT_GREEDY2_CONFIG } from './search/greedy';
+export type { Greedy2Bot, Greedy2Config, Greedy2Options } from './search/greedy';
+export { searchesIn } from './search/scenarios';
+export type { SearchSession, SearchStats } from './search/stats';
