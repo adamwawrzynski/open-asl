@@ -179,9 +179,10 @@ class CostField {
     private readonly threat: ThreatMap,
     private readonly blocked: ReadonlySet<HexId>,
     private readonly wExposure: number,
+    perTurn: number,
   ) {
     this.map = statics(env).map;
-    this.perTurn = mfPerTurn(env, [...units]);
+    this.perTurn = perTurn;
     for (const g of goals) {
       if (!this.map.hex(g)) continue;
       this.best.set(g, 0);
@@ -302,15 +303,36 @@ function goalsOf(s: SideMemo, env: QueryEnv, side: SideId): { list: HexId[]; set
   return s.goals;
 }
 
-/** The cost field of the unit set `units` for `side` in this view. */
-function fieldOf(s: SideMemo, env: QueryEnv, side: SideId, units: readonly PieceId[]): CostField {
-  const key = units.join(',');
+/**
+ * What a unit contributes to the cost of an edge (`move.cost` of the unit entering a hex): its counter definition and its tags, which is all
+ * the movement queries read of a piece for an edge given by its two hexes; a vehicle keeps its identity (its entry cost reads its own state).
+ */
+function costSignature(env: QueryEnv, view: GameState, id: PieceId): string {
+  const piece = view.pieces[id]!;
+  if (statics(env).counters[piece.defId]?.kind === 'vehicle') return 'id:' + id;
+  const tags = Object.entries(piece.tags).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return piece.defId + '|' + JSON.stringify(tags);
+}
+
+/**
+ * The cost field of the unit set `units` for `side` in this view. An edge costs the largest `move.cost` over the units (capped at one
+ * turn's MF), a maximum that repeating a unit of the same signature does not change, so unit sets with the same MF per turn and the same
+ * SET of unit signatures have the same field and share one (a fire declaration names many subsets of the same few kinds of unit).
+ */
+function fieldOf(s: SideMemo, env: QueryEnv, view: GameState, side: SideId, units: readonly PieceId[]): CostField {
+  const perTurn = mfPerTurn(env, [...units]);
+  const key = perTurn + '#' + [...new Set(units.map((u) => costSignature(env, view, u)))].sort().join(';');
   let f = s.fields.get(key);
   if (!f) {
-    f = new CostField(env, units, goalsOf(s, env, side).set, s.threat, s.blocked, DEFAULT_PARAMS2.wPathExposure);
+    f = new CostField(env, units, goalsOf(s, env, side).set, s.threat, s.blocked, DEFAULT_PARAMS2.wPathExposure, perTurn);
     s.fields.set(key, f);
   }
   return f;
+}
+
+/** How many cost fields the memo of `view` holds for `side` (a diagnostic of the tests: the sharing of fields between unit sets). */
+export function costFieldCount(view: GameState, side: SideId, engine: Engine): number {
+  return memo2Of(view, engine).sides.get(side)?.fields.size ?? 0;
 }
 
 /** Own pieces of `side` on each hex of the view (weapons lying on the ground excluded), the counterpart of `enemyCounts`. */
@@ -452,6 +474,8 @@ export function candidateFeaturesV2(view: GameState, action: Action, side: SideI
   const isStep = end !== undefined;
 
   const side2 = sideMemoOf(m2, env, side);
+  // The pieces that move or fire as a stack for the path query and the state of the acting pieces (group B): see `pathUnits`.
+  const mover = pathUnits(env, view, acting);
 
   // Group A, path.
   let hasPath = 0;
@@ -463,7 +487,7 @@ export function candidateFeaturesV2(view: GameState, action: Action, side: SideI
   if (hex !== undefined && start !== undefined) {
     const goals = goalsOf(side2, env, side);
     if (goals.list.length > 0) {
-      const field = fieldOf(side2, env, side, pathUnits(env, view, acting));
+      const field = fieldOf(side2, env, view, side, mover);
       const e = field.at(hex);
       const s = field.at(start);
       hasPath = 1;
@@ -544,8 +568,7 @@ export function candidateFeaturesV2(view: GameState, action: Action, side: SideI
     targetX, targetY, startX, startY,
   ];
 
-  // Group B: the acting pieces as the path query sees them (a held weapon counts as its holder, a piece the view lacks is dropped).
-  const mover = pathUnits(env, view, acting);
+  // Group B: the acting pieces as the path query sees them (`mover`).
   let pinned = 0;
   let broken = 0;
   let leader = 0;

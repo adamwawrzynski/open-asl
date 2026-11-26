@@ -23,10 +23,11 @@ import {
   candidateFeatures,
   candidateFeaturesV2,
   contextFeatures,
+  costFieldCount,
   contextFeaturesV2,
   goalHexesOfSide,
 } from '../src/imitation';
-import { hiddenPiecePosition, positions } from './imitationPositions';
+import { hiddenPiecePosition, pickEvenly, positions } from './imitationPositions';
 import type { Position } from './imitationPositions';
 
 const V1 = CANDIDATE_FEATURE_NAMES.length;
@@ -1129,4 +1130,55 @@ describe('[IMF-001] group C: context additions', () => {
     expect(c2).toEqual(c1);
     expect(JSON.stringify(p!.view)).toBe(before);
   }, 120_000);
+});
+
+describe('[IMF-001] cost of many candidates (R5b 2.5)', () => {
+  /** Positions of the scenarios whose decisions have many candidates that name different unit sets (fire declarations). */
+  async function crowded(): Promise<Position[]> {
+    const out: Position[] = [];
+    for (const id of ['sk-s28', 'lma-8']) out.push(...(await positionsOf(id, 60)).filter((p) => p.legal.length >= 40));
+    return out;
+  }
+
+  it('[IMF-001] a vector does not depend on the other candidates of the decision: every candidate of the crowded decisions featurised alone on a fresh view equals its vector featurised among the others', async () => {
+    const ps = await crowded();
+    expect(ps.length).toBeGreaterThan(3);
+    let compared = 0;
+    for (const p of ps) {
+      const shared = { ...p.view };
+      const take = pickEvenly(p.legal, 40);
+      for (const a of take) {
+        const alone = candidateFeaturesV2({ ...p.view }, a, p.side, p.engine);
+        expect(candidateFeaturesV2(shared, a, p.side, p.engine)).toEqual(alone);
+        compared++;
+      }
+    }
+    expect(compared).toBeGreaterThan(120);
+  }, 300_000);
+
+  it('[IMF-001] unit sets of the same kinds, tags and MF per turn share one cost field: [a], [b] and [a, b] of two identical squads build one', async () => {
+    let shared = 0;
+    for (const id of ['sk-s7', 'lma-6', 'sk-s28']) {
+      for (const p of await positionsOf(id)) {
+        const env = p.engine.env(p.view);
+        const { map, counters } = statics(env);
+        const mine = Object.values(p.view.pieces).filter((q) => q.side === p.side && q.loc.kind === 'hex' && !!map.hex(q.loc.hex) && counters[q.defId]?.kind === 'squad');
+        const sig = (q: Piece): string => q.defId + JSON.stringify(Object.entries(q.tags).sort());
+        const a = mine[0];
+        const b = a && mine.find((q) => q.id !== a.id && sig(q) === sig(a));
+        if (!a || !b) continue;
+        const view = { ...p.view };
+        const target = map.neighbors((a.loc as { hex: HexId }).hex).find((h) => !!map.hex(h))!;
+        const shot = (units: string[]): Action => ({ type: 'fire', decl: { units, sw: [], target }, side: p.side, decisionId: 'd0' }) as Action;
+        const fa = candidateFeaturesV2(view, shot([a.id]), p.side, p.engine).numeric;
+        if (at(fa, 'hasPath') === 0) continue;
+        expect(costFieldCount(view, p.side, p.engine)).toBe(1);
+        candidateFeaturesV2(view, shot([b.id]), p.side, p.engine);
+        candidateFeaturesV2(view, shot([a.id, b.id]), p.side, p.engine);
+        expect(costFieldCount(view, p.side, p.engine)).toBe(1);
+        shared++;
+      }
+    }
+    expect(shared).toBeGreaterThan(3);
+  }, 300_000);
 });
