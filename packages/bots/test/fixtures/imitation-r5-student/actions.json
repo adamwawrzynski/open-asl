@@ -1,0 +1,146 @@
+{
+ "schema": 1,
+ "seed": "imd",
+ "decisions": [
+  {
+   "scenario": "sk-s7",
+   "position": 0,
+   "side": "am",
+   "legalCount": 36,
+   "chosen": 0
+  },
+  {
+   "scenario": "sk-s7",
+   "position": 1,
+   "side": "am",
+   "legalCount": 12,
+   "chosen": 1
+  },
+  {
+   "scenario": "sk-s7",
+   "position": 2,
+   "side": "ge",
+   "legalCount": 9,
+   "chosen": 3
+  },
+  {
+   "scenario": "sk-s7",
+   "position": 3,
+   "side": "am",
+   "legalCount": 12,
+   "chosen": 1
+  },
+  {
+   "scenario": "sk-s7",
+   "position": 4,
+   "side": "am",
+   "legalCount": 8,
+   "chosen": 1
+  },
+  {
+   "scenario": "lma-6",
+   "position": 0,
+   "side": "br",
+   "legalCount": 12,
+   "chosen": 4
+  },
+  {
+   "scenario": "lma-6",
+   "position": 1,
+   "side": "br",
+   "legalCount": 8,
+   "chosen": 4
+  },
+  {
+   "scenario": "lma-6",
+   "position": 2,
+   "side": "br",
+   "legalCount": 3,
+   "chosen": 1
+  },
+  {
+   "scenario": "lma-6",
+   "position": 3,
+   "side": "br",
+   "legalCount": 7,
+   "chosen": 4
+  },
+  {
+   "scenario": "lma-6",
+   "position": 4,
+   "side": "br",
+   "legalCount": 7,
+   "chosen": 6
+  },
+  {
+   "scenario": "sk-s31",
+   "position": 0,
+   "side": "it",
+   "legalCount": 20,
+   "chosen": 4
+  },
+  {
+   "scenario": "sk-s31",
+   "position": 1,
+   "side": "it",
+   "legalCount": 5,
+   "chosen": 1
+  },
+  {
+   "scenario": "sk-s31",
+   "position": 2,
+   "side": "it",
+   "legalCount": 4,
+   "chosen": 2
+  },
+  {
+   "scenario": "sk-s31",
+   "position": 3,
+   "side": "am",
+   "legalCount": 54,
+   "chosen": 0
+  },
+  {
+   "scenario": "sk-s31",
+   "position": 4,
+   "side": "it",
+   "legalCount": 5,
+   "chosen": 1
+  },
+  {
+   "scenario": "demo-armor",
+   "position": 0,
+   "side": "am",
+   "legalCount": 251,
+   "chosen": 0
+  },
+  {
+   "scenario": "demo-armor",
+   "position": 1,
+   "side": "ge",
+   "legalCount": 38,
+   "chosen": 0
+  },
+  {
+   "scenario": "demo-armor",
+   "position": 2,
+   "side": "am",
+   "legalCount": 79,
+   "chosen": 40
+  },
+  {
+   "scenario": "demo-armor",
+   "position": 3,
+   "side": "am",
+   "legalCount": 2,
+   "chosen": 1
+  },
+  {
+   "scenario": "demo-armor",
+   "position": 4,
+   "side": "ge",
+   "legalCount": 34,
+   "chosen": 0
+  }
+ ]
+}

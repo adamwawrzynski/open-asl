@@ -1,7 +1,17 @@
-import { ACTION_TYPES, CANDIDATE_FEATURE_NAMES, CONTEXT_FEATURE_NAMES, FEATURE_SCHEMA } from '../src/imitation';
+import {
+  ACTION_TYPES,
+  CANDIDATE_FEATURE_NAMES,
+  CANDIDATE_FEATURE_NAMES_V2,
+  CONTEXT_FEATURE_NAMES,
+  CONTEXT_FEATURE_NAMES_V2,
+  FEATURE_SCHEMA,
+  FEATURE_SCHEMA_V2,
+} from '../src/imitation';
 
 /** Shape and weights of a fixture model; every field is optional. */
 export interface ImitationFixtureOptions {
+  /** The feature schema the model is built for: 1 (default, `FEATURE_SCHEMA`) or 2 (`FEATURE_SCHEMA_V2`); it sets the name lists and the input sizes. */
+  featureSchema?: 1 | 2;
   /** Seed of the deterministic weight generator (default 1). */
   seed?: number;
   /** Output widths of the context encoder layers (default [16, 8]). */
@@ -40,8 +50,11 @@ function mulberry32(seed: number): () => number {
 export function imitationModelJson(opts: ImitationFixtureOptions = {}, overrides: Record<string, unknown> = {}): Record<string, unknown> {
   const rand = mulberry32(opts.seed ?? 1);
   const zero = opts.zero === true;
-  const ctxDim = CONTEXT_FEATURE_NAMES.length;
-  const candDim = CANDIDATE_FEATURE_NAMES.length;
+  const schema2 = opts.featureSchema === 2;
+  const contextNames = schema2 ? CONTEXT_FEATURE_NAMES_V2 : CONTEXT_FEATURE_NAMES;
+  const candidateNames = schema2 ? CANDIDATE_FEATURE_NAMES_V2 : CANDIDATE_FEATURE_NAMES;
+  const ctxDim = contextNames.length;
+  const candDim = candidateNames.length;
   const E = opts.embeddingDim ?? 4;
   const ctxOuts = opts.contextHidden ?? [16, 8];
   const candOuts = opts.candidateHidden ?? [16, 8];
@@ -85,10 +98,10 @@ export function imitationModelJson(opts: ImitationFixtureOptions = {}, overrides
 
   return {
     schema: 1,
-    featureSchema: FEATURE_SCHEMA,
+    featureSchema: schema2 ? FEATURE_SCHEMA_V2 : FEATURE_SCHEMA,
     actionTypes: [...ACTION_TYPES],
-    contextFeatureNames: [...CONTEXT_FEATURE_NAMES],
-    candidateFeatureNames: [...CANDIDATE_FEATURE_NAMES],
+    contextFeatureNames: [...contextNames],
+    candidateFeatureNames: [...candidateNames],
     normalization: { context: norm(ctxDim), candidate: norm(candDim) },
     architecture: {
       activation: 'relu',
