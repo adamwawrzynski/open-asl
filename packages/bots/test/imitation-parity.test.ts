@@ -7,6 +7,10 @@
  *  - `logits.json`: the logits of those decisions from `python -m asl_rl.parity` (the network rebuilt from `model.json` only; the RL repo's
  *    tests check them against the torch forward of the trained model), float32-exact
  * Regeneration: see `python/README.md` of the RL repo, "Parity fixture".
+ *
+ * `fixtures/imitation-parity-v2/` (R5b, IMF-002): the same for a schema 2 model, with a handful of decisions featurised by `contextFeaturesV2` /
+ * `candidateFeaturesV2` on real positions (`UPDATE_PARITY_V2=1`); the model is a small one trained by the real trainer on a dataset built from those
+ * decisions (the RL repo, `python/README.md`), and the logits are the Python logits of the exported JSON. The tests titled `IMF-002` score it.
  */
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -15,9 +19,13 @@ import { describe, expect, it } from 'vitest';
 import {
   ACTION_TYPES,
   CANDIDATE_FEATURE_NAMES,
+  CANDIDATE_FEATURE_NAMES_V2,
   CONTEXT_FEATURE_NAMES,
+  CONTEXT_FEATURE_NAMES_V2,
   candidateFeatures,
+  candidateFeaturesV2,
   contextFeatures,
+  contextFeaturesV2,
   loadImitationModel,
   scoreCandidates,
 } from '../src/imitation';
@@ -28,6 +36,8 @@ import { scenarioById } from '@asl/content';
 
 const DIR = fileURLToPath(new URL('./fixtures/imitation-parity/', import.meta.url));
 const read = (name: string): Buffer => readFileSync(DIR + name);
+const DIR_V2 = fileURLToPath(new URL('./fixtures/imitation-parity-v2/', import.meta.url));
+const readV2 = (name: string): Buffer => readFileSync(DIR_V2 + name);
 
 interface FixtureDecision {
   scenario: string;
@@ -47,6 +57,15 @@ interface Logits {
   modelSha256: string;
   decisionsSha256: string;
   logits: number[][];
+}
+
+interface DecisionsV2 {
+  schema: 1;
+  featureSchema: 2;
+  contextFeatureNames: string[];
+  candidateFeatureNames: string[];
+  actionTypes: string[];
+  decisions: FixtureDecision[];
 }
 
 // ---------------------------------------------------------------------------------------------------- the generator (UPDATE_PARITY=1)
@@ -101,7 +120,40 @@ async function buildDecisions(): Promise<Decisions> {
   return { schema: 1, decisions };
 }
 
-if (process.env['UPDATE_PARITY'] === '1') {
+const SCENARIOS_V2 = ['sk-s7', 'lma-6', 'sk-s31', 'demo-armor'];
+const PER_SCENARIO_V2 = 6;
+const MAX_CANDIDATES_V2 = 40;
+
+/** A handful of schema 2 decisions: PER_SCENARIO_V2 evenly spread decisions (at most MAX_CANDIDATES_V2 legal actions) of a seeded Heuristic 2 game of each of SCENARIOS_V2. */
+async function buildDecisionsV2(): Promise<DecisionsV2> {
+  const decisions: FixtureDecision[] = [];
+  for (const sc of SCENARIOS_V2) {
+    const attacker = attackerOf(scenarioById(sc)!);
+    const small = (await allPositions(sc, { seed: SEED })).filter((p) => p.legal.length <= MAX_CANDIDATES_V2);
+    for (const p of pickEvenly(small, PER_SCENARIO_V2)) {
+      decisions.push({
+        scenario: sc,
+        side: p.side,
+        attacker: p.side === attacker,
+        turn: p.view.turn,
+        context: contextFeaturesV2(p.view, p.side, p.engine).map(f32),
+        candidates: p.legal.map((a) => {
+          const f = candidateFeaturesV2(p.view, a, p.side, p.engine);
+          return { type: f.typeIndex, numeric: f.numeric.map(f32) };
+        }),
+      });
+    }
+  }
+  return { schema: 1, featureSchema: 2, contextFeatureNames: [...CONTEXT_FEATURE_NAMES_V2], candidateFeatureNames: [...CANDIDATE_FEATURE_NAMES_V2], actionTypes: [...ACTION_TYPES], decisions };
+}
+
+if (process.env['UPDATE_PARITY_V2'] === '1') {
+  describe('[IMF-002] records the decisions of the schema 2 parity fixture (UPDATE_PARITY_V2=1)', () => {
+    it('writes imitation-parity-v2/decisions.json', async () => {
+      writeFileSync(DIR_V2 + 'decisions.json', JSON.stringify(await buildDecisionsV2()) + '\n');
+    }, 600_000);
+  });
+} else if (process.env['UPDATE_PARITY'] === '1') {
   describe('[IMP-003] records the decisions of the parity fixture (UPDATE_PARITY=1)', () => {
     it('writes decisions.json', async () => {
       const doc = await buildDecisions();
@@ -282,6 +334,109 @@ if (process.env['UPDATE_PARITY'] === '1') {
       tensors().forEach((t, i) => expect(t).toEqual(before[i]));
       expect(JSON.stringify(model.normalization)).toBe(norm);
       expect(loadImitationModel(JSON.parse(read('model.json').toString('utf8'))).hash).toBe(model.hash);
+    });
+  });
+
+  // ------------------------------------------------------------------------------------------------------------ schema 2 (IMF-002)
+  describe('[IMF-002] the schema 2 parity fixture', () => {
+    const model2 = loadImitationModel(JSON.parse(readV2('model.json').toString('utf8')));
+    const doc2 = JSON.parse(readV2('decisions.json').toString('utf8')) as DecisionsV2;
+    const logits2 = JSON.parse(readV2('logits.json').toString('utf8')) as Logits;
+    const dec2 = doc2.decisions;
+    const py2 = logits2.logits;
+    const score2 = (d: FixtureDecision): number[] => scoreCandidates(d.context, d.candidates.map((c) => ({ typeIndex: c.type, numeric: c.numeric })), model2);
+
+    it('[IMF-002] is a schema 2 model of the schema 2 lists and sizes, scored on schema 2 sized decisions from real positions', () => {
+      expect(model2.featureSchema).toBe(2);
+      expect(model2.contextFeatureNames).toEqual([...CONTEXT_FEATURE_NAMES_V2]);
+      expect(model2.candidateFeatureNames).toEqual([...CANDIDATE_FEATURE_NAMES_V2]);
+      expect(model2.contextEncoder[0]!.in).toBe(CONTEXT_FEATURE_NAMES_V2.length);
+      expect(model2.candidateEncoder[0]!.in).toBe(CANDIDATE_FEATURE_NAMES_V2.length);
+      expect(doc2.featureSchema).toBe(2);
+      expect(doc2.contextFeatureNames).toEqual([...CONTEXT_FEATURE_NAMES_V2]);
+      expect(doc2.candidateFeatureNames).toEqual([...CANDIDATE_FEATURE_NAMES_V2]);
+      expect(doc2.actionTypes).toEqual([...ACTION_TYPES]);
+      expect(dec2.length).toBeGreaterThanOrEqual(12);
+      expect(dec2.length).toBeLessThanOrEqual(40);
+      expect(new Set(dec2.map((d) => d.scenario)).size).toBeGreaterThanOrEqual(3);
+      expect(new Set(dec2.map((d) => d.attacker))).toEqual(new Set([true, false]));
+      expect(new Set(dec2.map((d) => d.candidates.length)).size).toBeGreaterThanOrEqual(5);
+      for (const d of dec2) {
+        expect(d.context).toHaveLength(CONTEXT_FEATURE_NAMES_V2.length);
+        for (const x of d.context) expect(Math.fround(x)).toBe(x);
+        for (const c of d.candidates) {
+          expect(c.numeric).toHaveLength(CANDIDATE_FEATURE_NAMES_V2.length);
+          for (const x of c.numeric) expect(Math.fround(x)).toBe(x);
+        }
+      }
+      for (const row of py2) for (const x of row) expect(Math.fround(x)).toBe(x);
+      // the schema 2 additions are exercised: at least one nonzero value in each additional context and candidate column over the fixture
+      const ctxExtra = CONTEXT_FEATURE_NAMES_V2.slice(CONTEXT_FEATURE_NAMES.length).map((_, i) => dec2.some((d) => d.context[CONTEXT_FEATURE_NAMES.length + i] !== 0));
+      const candExtra = CANDIDATE_FEATURE_NAMES_V2.slice(CANDIDATE_FEATURE_NAMES.length).map((_, i) => dec2.some((d) => d.candidates.some((c) => c.numeric[CANDIDATE_FEATURE_NAMES.length + i] !== 0)));
+      expect(ctxExtra.filter(Boolean).length).toBeGreaterThanOrEqual(4);
+      expect(candExtra.filter(Boolean).length).toBeGreaterThanOrEqual(15);
+    });
+
+    it('[IMF-002] the logits file belongs to this model and these decisions (their sha256) and has one logit per candidate; config.json is the training configuration', () => {
+      expect(logits2.modelSha256).toBe(createHash('sha256').update(readV2('model.json')).digest('hex'));
+      expect(logits2.decisionsSha256).toBe(createHash('sha256').update(readV2('decisions.json')).digest('hex'));
+      expect(logits2.count).toBe(dec2.length);
+      expect(py2.map((r) => r.length)).toEqual(dec2.map((d) => d.candidates.length));
+      const raw = JSON.parse(readV2('model.json').toString('utf8')) as { provenance: { config: unknown } };
+      expect(JSON.parse(readV2('config.json').toString('utf8'))).toEqual(raw.provenance.config);
+    });
+
+    it('[IMF-002] the fixture is not degenerate: every normalised input and every logit is below 1e3, the stored stds are at least 0.01, the logits differ', () => {
+      const z = (x: number, mean: number, std: number): number => Math.abs((x - mean) / Math.max(std, 1e-6));
+      const nc = model2.normalization.context;
+      const nk = model2.normalization.candidate;
+      let maxZ = 0;
+      for (const d of dec2) {
+        d.context.forEach((x, i) => (maxZ = Math.max(maxZ, z(x, nc.mean[i]!, nc.std[i]!))));
+        for (const c of d.candidates) c.numeric.forEach((x, i) => (maxZ = Math.max(maxZ, z(x, nk.mean[i]!, nk.std[i]!))));
+      }
+      const maxLogit = Math.max(...py2.flat().map(Math.abs));
+      console.log(`[IMF-002] schema 2 fixture scale: max |normalised input| = ${maxZ.toFixed(2)}, max |logit| = ${maxLogit.toFixed(3)}`);
+      expect(maxZ).toBeLessThan(1e3);
+      expect(maxLogit).toBeLessThan(1e3);
+      expect(Math.min(...nc.std, ...nk.std)).toBeGreaterThanOrEqual(0.01);
+      expect(new Set(py2.flat().map((x) => x.toFixed(6))).size).toBeGreaterThan(py2.flat().length / 2);
+    });
+
+    it('[IMF-002] every logit of every schema 2 decision is within 1e-4 of the Python logit (the maximum is reported)', () => {
+      let worst = 0;
+      dec2.forEach((d, i) => {
+        const ts = score2(d);
+        expect(ts).toHaveLength(py2[i]!.length);
+        ts.forEach((x, j) => {
+          const diff = Math.abs(x - py2[i]![j]!);
+          if (diff > worst) worst = diff;
+          expect(diff, `decision ${i} (${d.scenario}) candidate ${j}: ts ${x} py ${py2[i]![j]}`).toBeLessThan(1e-4);
+        });
+      });
+      console.log(`[IMF-002] schema 2 parity: max |ts - py| over ${dec2.length} decisions, ${py2.flat().length} logits = ${worst.toExponential(3)}`);
+    });
+
+    it('[IMF-002] the argmax is identical wherever the two best Python logits differ by more than 1e-3, and the logits do not depend on the candidate order', () => {
+      let checked = 0;
+      dec2.forEach((d, i) => {
+        const p = py2[i]!;
+        const sorted = [...p].sort((a, b) => b - a);
+        const ts = score2(d);
+        if (sorted[0]! - sorted[1]! > 1e-3) {
+          checked++;
+          expect(ts.indexOf(Math.max(...ts)), `decision ${i} (${d.scenario})`).toBe(p.indexOf(sorted[0]!));
+        }
+        const reversed = score2({ ...d, candidates: [...d.candidates].reverse() });
+        ts.forEach((x, j) => expect(Math.abs(reversed[d.candidates.length - 1 - j]! - x), `decision ${i} candidate ${j}`).toBeLessThan(1e-6));
+      });
+      expect(checked, 'the check must not be vacuous').toBeGreaterThanOrEqual(Math.floor(dec2.length / 2));
+    });
+
+    it('[IMF-002] the schema 2 model refuses the schema 1 sized vectors of the same decisions (nothing is scored)', () => {
+      const d = dec2[0]!;
+      expect(() => scoreCandidates(d.context.slice(0, CONTEXT_FEATURE_NAMES.length), d.candidates.map((c) => ({ typeIndex: c.type, numeric: c.numeric })), model2)).toThrow(/context vector has length 47, expected 52/);
+      expect(() => scoreCandidates(d.context, d.candidates.map((c) => ({ typeIndex: c.type, numeric: c.numeric.slice(0, CANDIDATE_FEATURE_NAMES.length) })), model2)).toThrow(/length 11/);
     });
   });
 }
