@@ -299,7 +299,8 @@ describe('mcts2 description with value (VAL-007)', () => {
   const R3_CUSTOM_HASH = '23a92e7c70d54b1484b34e5f127fb87523b010765e6fdb89f0d827cfab619622';
 
   it('[VAL-007] without value the description and the parameter hash are exactly R3\'s', () => {
-    const d = makeMcts2Bot({}).describe();
+    // R3's default configuration had 32 simulations; the delivery of mcts2 (SEA-006) made 16 the default of `makeMcts2Bot({})`, so R3's configuration is named explicitly here (its hash is unchanged).
+    const d = makeMcts2Bot({ sims: 32 }).describe();
     expect(d.params).toEqual({
       sims: 32,
       presets: [
@@ -314,7 +315,7 @@ describe('mcts2 description with value (VAL-007)', () => {
     });
     expect(Object.keys(d.params)).not.toContain('value');
     expect(d.paramsHash).toBe(R3_DEFAULT_HASH);
-    expect(makeMcts2Bot({ value: undefined }).describe()).toEqual(d);
+    expect(makeMcts2Bot({ sims: 32, value: undefined }).describe()).toEqual(d);
     const custom = { sims: 8, presets: ['default', { wKill: 2 }], depthTurns: 2, opponentTurns: 2, exploration: 0.5, base: { wFire: 1.5 } } as Partial<Mcts2Config>;
     expect(makeMcts2Bot(custom).describe().paramsHash).toBe(R3_CUSTOM_HASH);
     expect(makeMcts2Bot({ ...custom, value: undefined }).describe().paramsHash).toBe(R3_CUSTOM_HASH);
