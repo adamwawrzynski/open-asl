@@ -26,6 +26,10 @@
  *     "candidateEncoder.0.weight": ..., "candidateEncoder.0.bias": ..., ...,
  *     "head.0.weight": ..., "head.0.bias": ...
  *   },
+ *   "value": {                               // OPTIONAL (PPO-001, R6): a value head over the context embedding; absent = exactly the format above
+ *     "hidden": [v1, v2, ...],               // widths of the hidden layers, possibly empty (a linear head)
+ *     "layers": [ { "weights": [[..in]..out rows], "bias": [..out] }, ... ]   // hidden.length + 1 layers, relu after every layer except the last
+ *   },
  *   "provenance": { "datasetHash": string, "seedPrefix": string, "games": number, "samples": number, "configHash": string,
  *                   "libraries": {...}, "trainerCommit": string, "engineCommit": string }
  * }
@@ -36,6 +40,14 @@
  *   `ctx   = relu-MLP_ctx(norm_ctx(x))`
  *   `cand  = concat(typeEmbedding[typeIndex_c], relu-MLP_cand(norm_cand(numeric_c)))`
  *   `logit_c = head(concat(ctx, cand))`
+ * Value head (PPO-001): `value = valueMLP(ctx)` where `ctx` is the SAME context encoder output the policy head consumes (a single float; `forwardPolicyValue`).
+ * Its layers use the dense layer of the policy: `y_j = sum_i weights[j][i] x_i + bias[j]` (`weights` as nested rows, row `j` = output `j`, the
+ * row-major `[out, in]` of the tensors), float32-exact numbers as everywhere else. Layer 0 has `in` = the context encoder output width (the context
+ * embedding width), layer `k` has `out` = `hidden[k]`, the last layer has ONE output; relu after every layer except the last. The loader names the first
+ * difference: `value` is not an object, `hidden` is not a list of positive integers, `layers` is empty or has a count other than `hidden.length + 1`, a layer
+ * is not `{weights, bias}`, a row count or row length or bias length that differs from the chain, a non-finite or non-float32 number. The value
+ * parameters count in `weightCount` and in the `MAX_IMITATION_WEIGHTS` check (made from `hidden` before any row is read). `value` is part of the hashed
+ * document (only when present, so a model without it keeps its hash). The `imit` bot never reads it.
  * The concatenation order is `[ctx, embedding, candidateEncoding]` (head `in` = ctxOut + E + candOut, in this order).
  * Values in `data` are JSON numbers that round-trip exactly to float32 (the loader stores float32 in `Float32Array`; the
  * forward pass accumulates in float64). The loader ENFORCES this: every tensor value and every `normalization` mean and std must
@@ -110,6 +122,12 @@ export interface Normalization {
   readonly std: readonly number[];
 }
 
+/** The optional value head (PPO-001): relu layers over the context encoder output, ending in one linear output. `weight` is row-major `[out, in]`. */
+export interface ValueHead {
+  readonly hidden: readonly number[];
+  readonly layers: readonly DenseLayer[];
+}
+
 export interface ImitationModel {
   readonly schema: 1;
   readonly featureSchema: FeatureSchemaId;
@@ -122,6 +140,8 @@ export interface ImitationModel {
   readonly typeEmbedding: { readonly vocab: number; readonly dim: number; readonly weight: Float32Array };
   readonly candidateEncoder: readonly DenseLayer[];
   readonly head: readonly DenseLayer[];
+  /** PPO-001: present only when the document has a `value` section. */
+  readonly value?: ValueHead;
   readonly provenance: ImitationProvenance;
   /** Total number of weight values over all tensors. */
   readonly weightCount: number;
@@ -233,6 +253,75 @@ function readTensor(weights: Rec, name: string, shape: number[], seen: Set<strin
   return { f32, raw: { shape: shape.slice(), data: data.slice() as number[] } };
 }
 
+/** The raw (JSON) form of a validated value head, as hashed. */
+interface RawValue {
+  hidden: number[];
+  layers: { weights: number[][]; bias: number[] }[];
+}
+
+/** The size of the value head from `hidden` alone (for the IMP-005 limit, before any row is read). */
+function valueWeightCount(hidden: readonly number[], ctxOut: number): number {
+  let n = 0;
+  let prev = ctxOut;
+  for (const out of [...hidden, 1]) {
+    n += out * prev + out;
+    prev = out;
+  }
+  return n;
+}
+
+/** `value.hidden`: a list of positive integers (possibly empty). */
+function valueHidden(v: Rec): number[] {
+  const hidden = v['hidden'];
+  if (!Array.isArray(hidden)) return fail(`value.hidden must be an array of positive integers (got ${show(hidden)})`);
+  return hidden.map((h: unknown, i: number) => posInt(h, `value.hidden[${i}]`));
+}
+
+/**
+ * Reads the layers of the value head (PPO-001) against the chain `ctxOut -> hidden[0] -> ... -> 1`: the first difference is named.
+ * Returns the float32 layers and the raw copies (for the hash).
+ */
+function readValueLayers(v: Rec, hidden: readonly number[], ctxOut: number): { layers: DenseLayer[]; raw: RawValue['layers'] } {
+  const raw = v['layers'];
+  if (!Array.isArray(raw) || raw.length < 1) return fail(`value.layers must be a non-empty array of {weights, bias} (got ${show(raw)})`);
+  if (raw.length !== hidden.length + 1) {
+    return fail(`value.layers has ${raw.length} layers, expected ${hidden.length + 1} (hidden has ${hidden.length} entries plus the output layer)`);
+  }
+  const layers: DenseLayer[] = [];
+  const rawLayers: RawValue['layers'] = [];
+  let prev = ctxOut;
+  for (let k = 0; k < raw.length; k++) {
+    const last = k === raw.length - 1;
+    const out = last ? 1 : hidden[k]!;
+    const layer: unknown = raw[k];
+    if (!isRecord(layer)) return fail(`value.layers[${k}] must be an object {weights, bias}`);
+    const rows = layer['weights'];
+    if (!Array.isArray(rows)) return fail(`value.layers[${k}].weights must be an array of ${out} rows`);
+    if (rows.length !== out) {
+      return fail(`value.layers[${k}].weights has ${rows.length} rows, expected ${out}${last ? ' (the last layer has one output)' : ` (value.hidden[${k}])`}`);
+    }
+    const inWhat = k === 0 ? 'the context embedding width' : 'the previous layer width';
+    const weight = new Float32Array(out * prev);
+    const rawRows: number[][] = [];
+    for (let j = 0; j < out; j++) {
+      const row: unknown = rows[j];
+      if (!Array.isArray(row)) return fail(`value.layers[${k}].weights[${j}] must be an array of ${prev} numbers`);
+      if (row.length !== prev) return fail(`value.layers[${k}].weights[${j}] has length ${row.length}, expected ${inWhat} ${prev}`);
+      for (let i = 0; i < prev; i++) {
+        const x: unknown = row[i];
+        checkFloat32(x, `value.layers[${k}].weights[${j}][${i}]`);
+        weight[j * prev + i] = x as number;
+      }
+      rawRows.push(row.slice() as number[]);
+    }
+    const bias = numberList(layer['bias'], `value.layers[${k}].bias`, out);
+    layers.push({ in: prev, out, weight, bias: Float32Array.from(bias) });
+    rawLayers.push({ weights: rawRows, bias });
+    prev = out;
+  }
+  return { layers, raw: rawLayers };
+}
+
 function provenance(json: Rec): ImitationProvenance {
   const p = json['provenance'];
   if (!isRecord(p)) return fail('provenance must be an object');
@@ -313,6 +402,18 @@ export function loadImitationModel(json: unknown): ImitationModel {
     return fail(`the architecture has ${weightCount} weights, more than the limit of ${MAX_IMITATION_WEIGHTS}`);
   }
 
+  // PPO-001: the optional value head, its size checked from `hidden` before any row is read
+  const rawValue = json['value'];
+  let valueSpec: { v: Rec; hidden: number[] } | undefined;
+  if (rawValue !== undefined) {
+    if (!isRecord(rawValue)) return fail(`value must be an object {hidden, layers} (got ${show(rawValue)})`);
+    valueSpec = { v: rawValue, hidden: valueHidden(rawValue) };
+    weightCount += valueWeightCount(valueSpec.hidden, ctxOut);
+    if (weightCount > MAX_IMITATION_WEIGHTS) {
+      return fail(`the architecture has ${weightCount} weights, more than the limit of ${MAX_IMITATION_WEIGHTS}`);
+    }
+  }
+
   const weights = json['weights'];
   if (!isRecord(weights)) return fail('weights must be an object');
   const seen = new Set<string>();
@@ -334,6 +435,14 @@ export function loadImitationModel(json: unknown): ImitationModel {
     if (!seen.has(name)) return fail(`unknown tensor ${name}`);
   }
 
+  let value: ValueHead | undefined;
+  let rawValueDoc: RawValue | undefined;
+  if (valueSpec !== undefined) {
+    const read = readValueLayers(valueSpec.v, valueSpec.hidden, ctxOut);
+    value = { hidden: valueSpec.hidden.slice(), layers: read.layers };
+    rawValueDoc = { hidden: valueSpec.hidden.slice(), layers: read.raw };
+  }
+
   const prov = provenance(json);
   const doc = {
     schema: 1,
@@ -350,6 +459,8 @@ export function loadImitationModel(json: unknown): ImitationModel {
       head: headLayers,
     },
     weights: rawWeights,
+    // only when present: a model without a value head hashes exactly as before PPO-001
+    ...(rawValueDoc === undefined ? {} : { value: rawValueDoc }),
     provenance: prov,
   };
   const hash = paramsHash(doc);
@@ -365,6 +476,7 @@ export function loadImitationModel(json: unknown): ImitationModel {
     typeEmbedding: { vocab: ACTION_TYPES.length, dim, weight: emT.f32 },
     candidateEncoder,
     head,
+    ...(value === undefined ? {} : { value }),
     provenance: prov,
     weightCount,
     hash,

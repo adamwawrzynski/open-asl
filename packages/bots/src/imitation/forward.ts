@@ -6,6 +6,10 @@
  * candidates. Weights are float32 in the model and accumulate in float64 here; the summation order is fixed (bias, then the
  * context, embedding and candidate parts, inputs in index order), so the logit of a candidate does not depend on the other
  * candidates or on their order.
+ *
+ * PPO-001: `forwardPolicyValue` returns `{ logits, value }`. The logits are those of `scoreCandidates` (it is the same computation: the
+ * context encoder runs once and its output feeds both the policy head and, when the model has a `value` section, the value head);
+ * `value` is `null` for a model without one. `scoreCandidates` is `forwardPolicyValue(..).logits` without the value head work.
  */
 import { IMITATION_STD_FLOOR, type DenseLayer, type ImitationModel } from './model';
 
@@ -38,11 +42,48 @@ function runMlp(layers: readonly DenseLayer[], input: Float64Array, a: Float64Ar
   return src;
 }
 
+/** The result of the combined forward pass: one logit per candidate and the state value (`null` for a model without a value head). */
+export interface PolicyValueResult {
+  readonly logits: number[];
+  readonly value: number | null;
+}
+
+/** The value of the context encoding `ctxEnc` under the value head: relu on every layer but the last, which is linear with one output. */
+function evaluateValue(layers: readonly DenseLayer[], ctxEnc: Float64Array, a: Float64Array, b: Float64Array): number {
+  let src = ctxEnc;
+  let dst = a;
+  for (let l = 0; l < layers.length; l++) {
+    const layer = layers[l]!;
+    const last = l === layers.length - 1;
+    const { weight, bias } = layer;
+    for (let j = 0, row = 0; j < layer.out; j++, row += layer.in) {
+      let s = bias[j]!;
+      for (let i = 0; i < layer.in; i++) s += weight[row + i]! * src[i]!;
+      dst[j] = last || s > 0 ? s : 0;
+    }
+    src = dst;
+    dst = dst === a ? b : a;
+  }
+  return src[0]!;
+}
+
 /**
  * The logits of `candidates` in the context `contextVector`, in candidate order. Throws on a wrong context or numeric length and
- * on a type index that is not an integer in `[0, vocab)`.
+ * on a type index that is not an integer in `[0, vocab)`. The value head is not evaluated.
  */
 export function scoreCandidates(contextVector: ArrayLike<number>, candidates: readonly ScoredCandidate[], model: ImitationModel): number[] {
+  return run(contextVector, candidates, model, false).logits;
+}
+
+/**
+ * PPO-001: the logits of `scoreCandidates` (unchanged, bit for bit) and the value of the context under the model's value head (`null` for
+ * a model without one). The context is encoded once for both. The value does not depend on the candidates (it is also returned with none).
+ */
+export function forwardPolicyValue(contextVector: ArrayLike<number>, candidates: readonly ScoredCandidate[], model: ImitationModel): PolicyValueResult {
+  return run(contextVector, candidates, model, true);
+}
+
+function run(contextVector: ArrayLike<number>, candidates: readonly ScoredCandidate[], model: ImitationModel, withValue: boolean): PolicyValueResult {
   const ctxDim = model.contextEncoder[0]!.in;
   const candDim = model.candidateEncoder[0]!.in;
   if (contextVector.length !== ctxDim) {
@@ -59,7 +100,8 @@ export function scoreCandidates(contextVector: ArrayLike<number>, candidates: re
     }
   }
   const logits: number[] = new Array<number>(candidates.length);
-  if (candidates.length === 0) return logits;
+  const valueLayers = withValue ? model.value?.layers : undefined;
+  if (candidates.length === 0 && valueLayers === undefined) return { logits, value: null };
 
   const dim = model.typeEmbedding.dim;
   const emb = model.typeEmbedding.weight;
@@ -67,7 +109,7 @@ export function scoreCandidates(contextVector: ArrayLike<number>, candidates: re
   const candLayers = model.candidateEncoder;
   const head = model.head;
   let width = Math.max(ctxDim, candDim);
-  for (const l of [...ctxLayers, ...candLayers, ...head]) width = Math.max(width, l.out);
+  for (const l of [...ctxLayers, ...candLayers, ...head, ...(valueLayers ?? [])]) width = Math.max(width, l.out);
 
   const bufA = new Float64Array(width);
   const bufB = new Float64Array(width);
@@ -80,6 +122,10 @@ export function scoreCandidates(contextVector: ArrayLike<number>, candidates: re
   for (let i = 0; i < ctxDim; i++) normIn[i] = (contextVector[i]! - nc.mean[i]!) / Math.max(nc.std[i]!, IMITATION_STD_FLOOR);
   const ctxEnc = runMlp(ctxLayers, normIn, bufA, bufB);
   const ctxOut = ctxLayers[ctxLayers.length - 1]!.out;
+
+  // PPO-001: the value head reads the context encoding (bufA/bufB are reused by the candidates below, so it runs first, on its own buffers)
+  const value = valueLayers === undefined ? null : evaluateValue(valueLayers, ctxEnc, headA, headB);
+  if (candidates.length === 0) return { logits, value };
 
   // the context part (and the bias) of the first head layer, the same for every candidate
   const h0 = head[0]!;
@@ -123,5 +169,5 @@ export function scoreCandidates(contextVector: ArrayLike<number>, candidates: re
     }
     logits[c] = src[0]!;
   }
-  return logits;
+  return { logits, value };
 }

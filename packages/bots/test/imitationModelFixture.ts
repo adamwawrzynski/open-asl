@@ -22,6 +22,8 @@ export interface ImitationFixtureOptions {
   candidateHidden?: number[];
   /** Hidden widths of the head, before the final one-logit layer (default [16]). */
   headHidden?: number[];
+  /** PPO-001: hidden widths of an optional value head over the context embedding (the model gets a `value` section ending in one output; none: no `value` key). */
+  valueHidden?: number[];
   /** All weights, biases and the embedding exactly 0, means 0 and stds 1 (a base for hand-computed models). */
   zero?: boolean;
 }
@@ -40,6 +42,21 @@ function mulberry32(seed: number): () => number {
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
+}
+
+/** A `value` section (PPO-001): relu layers `hidden` over a context embedding of width `ctxOut`, then one linear output; weights are row-major as nested rows `[out][in]`. */
+export function valueSectionJson(ctxOut: number, hidden: number[], seed = 7, zero = false): { hidden: number[]; layers: { weights: number[][]; bias: number[] }[] } {
+  const rand = mulberry32(seed);
+  const outs = [...hidden, 1];
+  let prev = ctxOut;
+  const layers = outs.map((out) => {
+    const scale = 1 / Math.sqrt(prev);
+    const weights = Array.from({ length: out }, () => Array.from({ length: prev }, () => (zero ? 0 : Math.fround((rand() * 2 - 1) * scale))));
+    const bias = Array.from({ length: out }, () => (zero ? 0 : Math.fround((rand() * 2 - 1) * 0.1)));
+    prev = out;
+    return { weights, bias };
+  });
+  return { hidden: [...hidden], layers };
 }
 
 /**
@@ -111,6 +128,7 @@ export function imitationModelJson(opts: ImitationFixtureOptions = {}, overrides
       head,
     },
     weights,
+    ...(opts.valueHidden === undefined ? {} : { value: valueSectionJson(ctxOuts[ctxOuts.length - 1]!, opts.valueHidden, (opts.seed ?? 1) + 1000, zero) }),
     provenance: {
       datasetHash: 'd'.repeat(64),
       seedPrefix: 'r5',
