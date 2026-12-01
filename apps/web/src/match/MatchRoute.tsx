@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { collection, doc, getDocs, onSnapshot, orderBy, query } from 'firebase/firestore';
 import type { Action } from '@asl/engine';
@@ -20,7 +20,9 @@ import type { AarCue } from '../fx/Overlays';
 import { useUndoRequest } from './useUndoRequest';
 import { useDevFixture } from './useDevFixture';
 import { type HotseatLock, usePersistedGame } from './usePersistedGame';
-import { BOT_VERSION, type ComputerSpeed, useComputerOpponent } from '../ai';
+import { type ComputerSpeed, useComputerOpponent } from '../ai';
+import { computerBotChoice, computerLevelId } from '../ai/remoteBots';
+import { useLevelSetup } from '../ai/levelSetup';
 import type { Session } from '../game/session';
 import { ChatDock } from '../chat/ChatDock';
 import { SUPPORT_NAME } from '../siteConfig';
@@ -174,13 +176,22 @@ function HotseatMatch({ matchId, match, scenario, actions, onReload }: { matchId
  * A game against the computer: recorded like a hotseat game, but the player commands only their
  * side, there is no undo (decisions stand, as online), and the computer answers its own decisions.
  */
-function ComputerMatch({ matchId, match, scenario, actions, onReload }: { matchId: string; onReload(): void } & Loaded) {
+export function ComputerMatch({ matchId, match, scenario, actions, onReload }: { matchId: string; onReload(): void } & Loaded) {
   const navigate = useNavigate();
-  const ai = match.computer ?? null;
+  const levelSetup = useLevelSetup();
+  // The bot is the player's choice in this browser (`asl.computerBot`), else the app's default; it overrides the bot the
+  // match was created with (the stored `computer.bot` stays as it was: servers record the `tactician` alias).
+  const [botPref] = useState(() => computerBotChoice(levelSetup));
+  // The strength of a search bot (`asl.computerBotLevel`); undefined for a bot without levels, which plays as before.
+  const [levelPref] = useState(() => computerLevelId(botPref, levelSetup));
+  const created = match.computer ?? null;
+  const ai = useMemo(() => (created && botPref ? { ...created, bot: botPref } : created), [created, botPref]);
   // The computer's moves are recorded with the bot's version and how long it thought.
   const thinkMs = useRef(0);
+  // `<id>@<version>` of the started bot, set from the opponent hook below; until it has started, the bot id asked for.
+  const botVersion = useRef('');
   const { session: played, writeError, scored, lock } = usePersistedGame(matchId, match, scenario, actions, {
-    meta: (a) => (a.side === ai?.side ? { bot: { version: BOT_VERSION, ms: Math.round(thinkMs.current) } } : undefined),
+    meta: (a) => (a.side === ai?.side ? { bot: { version: botVersion.current || (ai?.bot ?? ''), ms: Math.round(thinkMs.current) } } : undefined),
   });
   const mySide = Object.keys(match.seats).find((s) => s !== ai?.side) ?? null;
   const [revealing, setRevealing] = useState(false);
@@ -199,7 +210,8 @@ function ComputerMatch({ matchId, match, scenario, actions, onReload }: { matchI
       // A private window: the choice lasts this visit only.
     }
   };
-  const computer = useComputerOpponent(played, match.scenarioId, match.balance, match.status === 'active' && !lock ? ai : null, { paused: revealing, speed, onMove: (ms) => (thinkMs.current = ms) });
+  const computer = useComputerOpponent(played, match.scenarioId, match.balance, match.status === 'active' && !lock ? ai : null, { paused: revealing, speed, onMove: (ms) => (thinkMs.current = ms), level: levelPref, levelSetup });
+  botVersion.current = computer.botVersion ?? '';
   const session: Session = { ...played, mySide: match.status === 'active' ? mySide : null, undo: () => {}, canUndo: false, pings: computer.pings };
   if (session.replayError) return <OutdatedGate matchId={matchId} text={`${session.replayError} ${OLD_RULES}`} canEnd={match.status === 'active'} />;
   const sideName = (s: string | undefined) => (s ? (scenario.sides.find((x) => x.side === s)?.name ?? s) : '');

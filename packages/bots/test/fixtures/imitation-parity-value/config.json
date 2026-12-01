@@ -1,0 +1,29 @@
+{
+  "config": {
+    "contextHidden": [
+      12
+    ],
+    "candidateHidden": [
+      12
+    ],
+    "embeddingDim": 4,
+    "headHidden": [
+      12
+    ],
+    "lr": 0.01,
+    "batchSize": 64,
+    "maxEpochs": 50,
+    "patience": 5,
+    "weightDecay": 0.0,
+    "seed": 0,
+    "useContext": true,
+    "stdFloor": 0.01
+  },
+  "valueHidden": [
+    8,
+    4
+  ],
+  "steps": 40,
+  "valueCoef": 0.5,
+  "valueTarget": "tanh(mean(normalised context))"
+}

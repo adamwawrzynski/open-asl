@@ -801,3 +801,7 @@ button.scenario-link:active:not(:disabled) { transform: none; box-shadow: none; 
 .chat-dock.rail .chat-dock-body[hidden] { display: none; }
 .chat-dock.rail.open { border-left-color: var(--line-hi); }
 @media (max-width: 900px) { .chat-dock.rail .chat-dock-body { width: min(320px, 70vw); } }
+.mode-card .mode-bot { flex-direction: column; align-items: stretch; width: 100%; gap: 6px; }
+.model-picker { display: grid; gap: 6px; min-width: 0; }
+.model-picker .model-picker-add { display: flex; gap: 6px; }
+.model-picker .model-picker-add input { flex: 1; min-width: 0; }

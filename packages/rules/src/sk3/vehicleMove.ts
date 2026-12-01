@@ -11,6 +11,7 @@ import {
   type MoveState,
   type VehicleMoveState,
 } from '../sk1/movement';
+import { entrySpentOf } from '../sk1/entrySpent';
 import { T, fireMarker, isGoodOrder, pieceOf, setTags } from '../sk1/status';
 import { isRoadHex, isWoodsRoad, smoke58Counters, smoke58Markers, smokeIn, terrainOf } from '../sk1/terrain';
 import { SPINES, arcNeighbours, inCoveredArc, spineChange } from '../sk2/arc';
@@ -278,14 +279,6 @@ export function vehicleCannotStart(env: QueryEnv, id: PieceId): string | null {
   return null;
 }
 
-/** A vehicle's MP allowance less what the card says it has already expended on entering. */
-export function entrySpent(env: QueryEnv, p: Piece, mp: number): number {
-  if (p.loc.kind !== 'offboard') return 0;
-  const spec = p.tags['entryMfSpent'];
-  if (spec === 'half') return mp / 2;
-  return typeof spec === 'number' ? spec : 0;
-}
-
 /** The expenditure a defender may fire at: Residual FP and Defensive First Fire follow it. */
 const exposed = (ctx: Ctx) => moveInternals.afterMfExpenditure(ctx);
 
@@ -428,7 +421,7 @@ export const vehicleMoveModule: RuleModule = {
             hex: p.loc.kind === 'hex' ? p.loc.hex : null,
             off: p.loc.kind === 'offboard' ? (p.loc.hex ?? null) : null,
             allowance: { [p.id]: ctx.query('unit.mf', { unit: p.id, stack: [p.id], doubleTime: false }, d.mp) },
-            spent: { [p.id]: entrySpent(ctx, p, d.mp) },
+            spent: { [p.id]: entrySpentOf(p) },
             doubleTime: false,
             assault: false,
             hexesEntered: 0,
@@ -477,7 +470,7 @@ export const vehicleMoveModule: RuleModule = {
           return;
         }
         // The start MP, in the hex it stands in (not yet a moving target), then Mechanical Reliability (SK4 3.3.2).
-        const restart = ms.hexesEntered > 0 || ms.spent[p.id]! > entrySpent(ctx, p, d.mp);
+        const restart = ms.hexesEntered > 0 || ms.spent[p.id]! > entrySpentOf(p);
         spendVehicle(ctx, ms, 1, { started: true, stopped: false, freeStop: false });
         ctx.emit(MOVING_TARGET_EVENT, { vehicle: p.id, kind: restart ? 'restart' : 'start', mp: 1, hex: ms.hex });
         if (d.redMp) {

@@ -2,14 +2,14 @@ import { useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { scenarioName, scenarioNumber } from '@asl/content';
 import { useComputerOpponent, type ComputerSpeed } from '../ai';
-import { BOT_CHOICES } from '../ai/bots';
 import type { Action } from '@asl/engine';
 import type { AarDoc } from '@asl/platform';
 import { LocalReport } from '../aar/AarPage';
 import { GameScreen } from '../GameScreen';
 import { useLocalGame, type Session } from '../game/session';
+import { ModelPicker } from './ModelPicker';
 import { buildArenaReport } from './arenaReport';
-import { ARENA_SCENARIOS, arenaFromParams, arenaPath, newArenaSeed, type ArenaSetup } from './arenaSetup';
+import { ARENA_SCENARIOS, arenaFromParams, arenaPath, newArenaSeed, readArenaBots, writeArenaBots, type ArenaSetup } from './arenaSetup';
 
 const SPEEDS: { id: ComputerSpeed; label: string }[] = [
   { id: 'slow', label: 'Slow' },
@@ -36,23 +36,27 @@ export function BotArena() {
 
 function ArenaPicker() {
   const navigate = useNavigate();
-  const [scenarioId, setScenarioId] = useState(ARENA_SCENARIOS[0]?.id ?? '');
-  const [bots, setBots] = useState<[string, string]>(['random', 'random']);
+  const [params] = useSearchParams();
+  // The lobby sends the member here with its scenario in the address (`?scenario=`); an unknown id is ignored.
+  const [scenarioId, setScenarioId] = useState(() => {
+    const asked = params.get('scenario');
+    return ARENA_SCENARIOS.find((s) => s.id === asked)?.id ?? ARENA_SCENARIOS[0]?.id ?? '';
+  });
+  const [bots, setBots] = useState<[string, string]>(readArenaBots);
   const [seed, setSeed] = useState('');
   const scenario = ARENA_SCENARIOS.find((s) => s.id === scenarioId) ?? ARENA_SCENARIOS[0];
   if (!scenario) return null;
+  const pickBot = (i: 0 | 1, id: string) => {
+    const next: [string, string] = i === 0 ? [id, bots[1]] : [bots[0], id];
+    setBots(next);
+    writeArenaBots(next);
+  };
   const start = () => navigate(arenaPath({ scenario, seed: seed.trim() || newArenaSeed(), bots }));
   const botPicker = (i: 0 | 1) => (
-    <label className="gate-form">
+    <div className="gate-form">
       <span className="option-label">{scenario.sides[i]!.name}</span>
-      <select value={bots[i]} onChange={(e) => setBots((b) => (i === 0 ? [e.target.value, b[1]] : [b[0], e.target.value]))}>
-        {BOT_CHOICES.map((b) => (
-          <option key={b.id} value={b.id}>
-            {b.name}
-          </option>
-        ))}
-      </select>
-    </label>
+      <ModelPicker value={bots[i]} side={scenario.sides[i]!.side} scenarioId={scenario.id} onChange={(id) => pickBot(i, id)} />
+    </div>
   );
   return (
     <div className="gate">
@@ -79,6 +83,9 @@ function ArenaPicker() {
           <button className="primary" onClick={start}>
             Start watching ▶
           </button>
+          <Link to="/app/bots/replay" className="btn">
+            Replay a recorded game
+          </Link>
           <Link to="/app" className="btn">
             Back to the lobby
           </Link>
@@ -120,8 +127,8 @@ function ArenaMatch({ setup }: { setup: ArenaSetup }) {
   // The board plays out each result (dice, effects) before the next move; the viewer's Pause holds the bots as well.
   const hold = { paused: revealing || paused, speed };
   const [sideA, sideB] = scenario.sides.map((s) => s.side) as [string, string];
-  const a = useComputerOpponent(played, scenario.id, [], { side: sideA, bot: bots[0] }, hold);
-  const b = useComputerOpponent(played, scenario.id, [], { side: sideB, bot: bots[1] }, hold);
+  const a = useComputerOpponent(played, scenario.id, [], { side: sideA, bot: bots[0] }, { ...hold, seed });
+  const b = useComputerOpponent(played, scenario.id, [], { side: sideB, bot: bots[1] }, { ...hold, seed });
   // A spectator: nothing on the board can be clicked for either side, and there is no undo.
   const session: Session = { ...played, mySide: null, undo: () => {}, canUndo: false };
   const name = (side: string) => scenario.sides.find((s) => s.side === side)?.name ?? side;

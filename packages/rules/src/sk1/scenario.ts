@@ -2,6 +2,7 @@ import type { Action, Ctx, Decision, HexId, Piece, PieceId, QueryEnv, RuleModule
 import { byId, defOf, isGunDef, isMmcDef, isPersonnelDef, isVehicleDef, isWeaponDef, otherSide, personnelAt, statics, swHeldBy, unitsAt, unitsInHex } from '../common/pieces';
 import { hexOfLoc, isGroundLoc, locExists, locKey, locationAt, type LocId } from '../common/location';
 import { advancePhase } from '../common/turn';
+import { ENTRY_SPENT_TAG, entrySpentFor } from './entrySpent';
 import { losFirepower } from './losFirepower';
 import { areaVp } from './areaVp';
 import { vpTally } from './vpTally';
@@ -1001,8 +1002,8 @@ export const scenarioModule: RuleModule = {
                 tags['entryEdge'] = force.setup.edge;
                 if (force.setup.hexes) tags['entryHexes'] = force.setup.hexes.join(',');
                 // Infantry enter with MF, vehicles with MP (or half their allowance), already expended per the card.
-                const spent = force.setup.mfSpent ?? force.setup.mpSpent;
-                if (spent) tags['entryMfSpent'] = spent;
+                const spent = entrySpentFor(force.setup, statics(ctx).counters[u.def]!);
+                if (spent !== undefined) tags[ENTRY_SPENT_TAG] = spent;
                 if (force.setup.provisional) {
                   // Provisional reinforcements are not due until the RPh dr releases them (below).
                   tags['entryRoll'] = typeof force.setup.provisional === 'string' ? force.setup.provisional : 'drAtMost' in force.setup.provisional ? 'drAtMost' : 'drBelowTurnTimes';

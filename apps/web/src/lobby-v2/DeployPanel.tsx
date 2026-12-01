@@ -2,7 +2,11 @@ import { useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { fixturesFor } from '@asl/content';
 import { scenarioRuleset, type ScenarioDef } from '@asl/rules';
-import { ARENA_SCENARIOS, arenaPath, newArenaSeed } from '../match/arenaSetup';
+import { ModelPicker } from '../match/ModelPicker';
+import { computerBotChoice, readComputerBotLevels, writeComputerBot, writeComputerBotLevel } from '../ai/remoteBots';
+import { useLevelSetup } from '../ai/levelSetup';
+import { levelsFor } from '../ai/levels';
+import { ARENA_SCENARIOS, arenaSetupPath } from '../match/arenaSetup';
 import { COMPUTER_AVAILABLE, COMPUTER_NAME, RANDOM_SIDE, computerSides, rankFor, type Competition, type MatchMode, type MatchVisibility, type Pace } from '@asl/platform';
 import { useMember } from '../auth/AuthProvider';
 import { api, errorOf } from '../firebase';
@@ -53,6 +57,17 @@ export function DeployPanel({ scenario, challengeUid }: { scenario: ScenarioDef;
   const [computerSide, setComputerSide] = useState<string | null>(null);
   // Games against the computer are public unless the player says otherwise: public ones get a report and a record entry.
   const [computerVisibility, setComputerVisibility] = useState<MatchVisibility>('public');
+  // Which bot plays "The computer": a preference of this browser (the match and the server do not know it).
+  const levelSetup = useLevelSetup();
+  const [computerBot, setComputerBot] = useState(() => computerBotChoice(levelSetup));
+  const pickComputerBot = (id: string) => { setComputerBot(id); writeComputerBot(id); };
+  // The strength of a search bot is a preference of this browser too (`asl.computerBotLevel`; the default level is never written).
+  const [computerLevels, setComputerLevels] = useState(readComputerBotLevels);
+  const pickComputerLevel = (levelId: string) => {
+    const table = levelsFor(computerBot, levelSetup);
+    if (table) writeComputerBotLevel(computerBot, levelId, table);
+    setComputerLevels((l) => ({ ...l, [computerBot]: levelId }));
+  };
   const humanSide = computerSide && humanChoices.includes(computerSide) ? computerSide : (humanChoices[0] ?? scenario.sides[0]!.side);
   const effectiveVisibility = competition === 'ranked' ? 'public' : visibility;
 
@@ -124,15 +139,16 @@ export function DeployPanel({ scenario, challengeUid }: { scenario: ScenarioDef;
           ? <p>You command the {sideName(humanSide)}; {COMPUTER_NAME} takes the {sideName(otherSide(humanSide))}. Same rules and dice. No rating, experience or medals.</p>
           : <p>{COMPUTER_NAME} cannot play this scenario yet: it plays the infantry-only scenarios so far.</p>}
         {humanChoices.length > 1 && <div className="mode-side" onClick={(e) => e.stopPropagation()}><span className="option-label">You play</span><div className="seg">{humanChoices.map((id) => <button key={id} type="button" className={humanSide === id ? 'on' : ''} disabled={busy} onClick={() => setComputerSide(id)}>{badge(id)}</button>)}</div></div>}
+        {humanChoices.length > 0 && <div className="mode-side mode-bot" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}><span className="option-label">Opponent</span><ModelPicker value={computerBot} side={otherSide(humanSide)} scenarioId={scenario.id} onChange={pickComputerBot} levelId={Object.hasOwn(computerLevels, computerBot) ? computerLevels[computerBot] : undefined} onLevelChange={pickComputerLevel} /></div>}
         {humanChoices.length > 0 && <div className="mode-side" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}><span className="option-label">Visibility</span><div className="seg"><button type="button" className={computerVisibility === 'public' ? 'on' : ''} disabled={busy} onClick={() => setComputerVisibility('public')}>Public</button><button type="button" className={computerVisibility === 'private' ? 'on' : ''} disabled={busy} onClick={() => setComputerVisibility('private')}>Private</button></div></div>}
         {humanChoices.length > 0 && <p className="deploy-note mode-note">{computerVisibility === 'public' ? `Public games against ${COMPUTER_NAME} get an after action report and show on your service record.` : `A private game against ${COMPUTER_NAME} gets no report and stays off your record.`}</p>}
         <span className="mode-cta">{busy && mode === 'computer' ? 'Opening the table…' : humanChoices.length ? `Start vs ${COMPUTER_NAME} ▶` : 'Not available'}</span>
       </div>}
-      {canWatchBots && <button className="mode-card" disabled={busy} onClick={() => navigate(arenaPath({ scenario, seed: newArenaSeed(), bots: ['random', 'random'] }))}>
+      {canWatchBots && <button className="mode-card" disabled={busy} onClick={() => navigate(arenaSetupPath(scenario))}>
         <span className="mode-kicker">Watch</span>
         <b>Two computers</b>
-        <p>{COMPUTER_NAME} plays both the {sideName(scenario.sides[0]!.side)} and the {sideName(scenario.sides[1]!.side)}, and you watch at the pace you choose. Nothing is saved or rated.</p>
-        <span className="mode-cta">Watch the computers ▶</span>
+        <p>Choose which computer plays the {sideName(scenario.sides[0]!.side)} and which the {sideName(scenario.sides[1]!.side)}, then watch at the pace you choose. Nothing is saved or rated.</p>
+        <span className="mode-cta">Choose the computers ▶</span>
       </button>}
       <button className={`mode-card ${mode === 'person' ? 'on' : ''}`} disabled={busy} onClick={() => setMode(mode === 'person' ? null : 'person')}>
         <span className="mode-kicker">Online</span>
